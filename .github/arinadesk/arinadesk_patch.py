@@ -3,14 +3,16 @@
 
 Target: RustDesk 1.5.3 (flutter/lib/desktop/pages/desktop_home_page.dart).
 
-Adds an "ArinaDesk tools" button area to the left pane of the home page.
+Adds an "ArinaDesk tools" button area to the left pane of the home page and,
+for "incoming only" clients, a side panel that appears next to it (the window
+widens): the newest ticket with status, agent, details and conversation, a box
+to write a message, and the new-request form. Other clients keep a small dialog.
 Buttons:
-  1. "request support": creates a Zammad ticket (HTTP Basic auth, credentials
-     are saved once in the app's support settings).
-  2. "track tickets": opens the helpdesk site in the browser.
+  1. "request support": opens the panel on the new-request form (Zammad ticket
+     created through the REST API, credentials saved once in the app).
+  2. "track tickets": opens the panel on the newest ticket.
   3. "quick system check": disk, RAM, uptime, adapters, DNS and connectivity
      checks done natively (dart:ffi / dart:io), no PowerShell or cmd involved.
-  4. "copy ticket info": ID, computer name and OS go to the clipboard.
 Plus a status line for the newest ticket created from this computer (waiting /
 answered / closed) and a sound + window-to-front notification when an agent
 replies or closes it.
@@ -40,12 +42,16 @@ EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_config.dart",
     "arina_ui_common.dart",
+    "jalali.dart",
+    "panel_controller.dart",
+    "side_pane.dart",
     "support_api.dart",
     "support_store.dart",
     "support_ui.dart",
     "system_check_core.dart",
     "system_check_ui.dart",
     "ticket_store.dart",
+    "ticket_submit.dart",
     "ticket_ui.dart",
     "ticket_watch.dart",
 )
@@ -71,6 +77,7 @@ FONT_YAML = (
 # import line added to the home page (anchor must exist exactly once)
 IMPORT_ANCHOR = "import 'package:flutter_hbb/consts.dart';"
 IMPORT_INSERT_LINES = (
+    "import 'package:flutter_hbb/arinadesk/side_pane.dart';",
     "import 'package:flutter_hbb/arinadesk/support_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/system_check_ui.dart';",
 )
@@ -78,6 +85,10 @@ IMPORT_INSERT_LINES = (
 # 1) the children list of buildLeftPane(): add our widget after the password board
 LIST_ANCHOR = "if (!isOutgoingOnly) buildPasswordBoard(context),"
 LIST_INSERT = "if (!isOutgoingOnly) buildArinaTools(context),"
+
+# 1b) build(): the side panel goes right after the left pane (incoming-only only)
+PANE_ANCHOR = "if (!isIncomingOnly) const VerticalDivider(width: 1),"
+PANE_INSERT = "if (isIncomingOnly) const ArinaSidePane(),"
 
 # 2) the class body: add our methods right before buildRightPane()
 METHOD_ANCHOR = "buildRightPane(BuildContext context) {"
@@ -93,17 +104,17 @@ METHODS = r"""Widget buildArinaTools(BuildContext context) {
           _arinaToolButton(
               Icons.support_agent,
               'درخواست پشتیبانی',
-              () => showArinaSupportRequest(
+              () => arinaOpenRequest(
                   context, gFFI.serverModel.serverId.text.trim())),
           const SizedBox(height: 6),
-          _arinaToolButton(Icons.open_in_new, 'پیگیری تیکت‌ها',
-              () => openArinaSupportPortal(context)),
+          _arinaToolButton(
+              Icons.forum_outlined,
+              'پیگیری تیکت‌ها',
+              () => arinaOpenTrack(
+                  context, gFFI.serverModel.serverId.text.trim())),
           const SizedBox(height: 6),
           _arinaToolButton(
               Icons.speed, 'بررسی سریع سیستم', () => showArinaSystemCheck(context)),
-          const SizedBox(height: 6),
-          _arinaToolButton(
-              Icons.content_copy, 'کپی اطلاعات برای تیکت', _arinaCopyTicketInfo),
         ],
       ),
     );
@@ -128,24 +139,6 @@ METHODS = r"""Widget buildArinaTools(BuildContext context) {
         ],
       ),
     );
-  }
-
-  Future<void> _arinaCopyTicketInfo() async {
-    final appName = bind.mainGetAppNameSync();
-    final id = gFFI.serverModel.serverId.text.trim();
-    var host = '';
-    var os = '';
-    try {
-      host = Platform.localHostname;
-      os = Platform.operatingSystemVersion;
-    } catch (_) {}
-    final lines = <String>[
-      '$appName ID: $id',
-      if (host.isNotEmpty) 'Computer: $host',
-      if (os.isNotEmpty) 'OS: $os',
-    ];
-    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
-    showToast('اطلاعات کپی شد. آن را در تیکت جای‌گذاری کنید.');
   }"""
 
 
@@ -237,6 +230,7 @@ def main():
 
     for name, anchor in (("import anchor", IMPORT_ANCHOR),
                          ("list anchor", LIST_ANCHOR),
+                         ("pane anchor", PANE_ANCHOR),
                          ("method anchor", METHOD_ANCHOR)):
         n = src.count(anchor)
         if n != 1:
@@ -244,6 +238,7 @@ def main():
 
     src = src.replace(IMPORT_ANCHOR, IMPORT_ANCHOR + nl + nl.join(IMPORT_INSERT_LINES), 1)
     src = src.replace(LIST_ANCHOR, LIST_ANCHOR + nl + "      " + LIST_INSERT, 1)
+    src = src.replace(PANE_ANCHOR, PANE_INSERT + nl + "        " + PANE_ANCHOR, 1)
 
     methods = METHODS.replace("\r\n", "\n").replace("\n", nl)
     src = src.replace(METHOD_ANCHOR, methods + nl + nl + "  " + METHOD_ANCHOR, 1)
@@ -251,6 +246,8 @@ def main():
     # sanity checks
     if src.count(MARKER) != 2:
         fail("unexpected marker count after patching: %d" % src.count(MARKER))
+    if src.count("ArinaSidePane") != 1:
+        fail("side panel was not inserted exactly once")
     if src.count("{") != src.count("}"):
         fail("brace count mismatch after patching")
 
