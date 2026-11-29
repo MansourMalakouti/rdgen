@@ -6,10 +6,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'arina_config.dart';
 import 'arina_ui_common.dart';
+import 'panel_controller.dart';
 import 'support_api.dart';
 import 'support_store.dart';
 import 'ticket_store.dart';
@@ -66,6 +68,9 @@ class ArinaTicketWatcher {
     latest.value = list.isEmpty ? null : list.first;
   }
 
+  /// Re-reads the stored tickets (after the side panel changed them).
+  Future<void> reload() => _reload();
+
   /// Call right after a ticket was created from the request dialog.
   Future<void> onTicketCreated(ArinaTrackedTicket t) async {
     await addArinaTicket(t, appName: arinaAppName());
@@ -118,6 +123,13 @@ class ArinaTicketWatcher {
   }
 
   Future<void> _notify(ArinaTicketEvent e, String baseUrl) async {
+    // incoming-only clients: open the side panel on that ticket (it shows the
+    // conversation and marks the ticket as seen)
+    if (bind.isIncomingOnly()) {
+      await arinaAlertUser();
+      await ArinaPanel.instance.open(mode: 'view', ticketId: e.ticket.id);
+      return;
+    }
     final ctx = globalKey.currentContext;
     if (ctx == null || !ctx.mounted) return;
     await arinaAlertUser();
@@ -220,6 +232,10 @@ class _ArinaTicketStatusState extends State<ArinaTicketStatus> {
   }
 
   Future<void> _openTicket(ArinaTrackedTicket t) async {
+    if (bind.isIncomingOnly()) {
+      await ArinaPanel.instance.open(mode: 'view', ticketId: t.id);
+      return;
+    }
     final s = await loadArinaSettings(
         appName: arinaAppName(), defaultUrl: kArinaZammadUrl);
     await _open(arinaTicketUrl(s.url, t.id));

@@ -354,3 +354,50 @@ String arinaAgentPreview(List<ArinaArticle> articles, {int maxChars = 280}) {
   }
   return '';
 }
+
+/// Sends a customer message into an existing ticket.
+Future<void> arinaSendReply({
+  required String url,
+  required String user,
+  required String password,
+  required int ticketId,
+  required String text,
+}) async {
+  await _request(
+    'POST',
+    url,
+    '/api/v1/ticket_articles',
+    user,
+    password,
+    body: {
+      'ticket_id': ticketId,
+      'subject': '',
+      'body': text,
+      'type': 'web',
+      'internal': false,
+      'content_type': 'text/plain',
+    },
+  );
+}
+
+/// "Ali Reza <a@b.c> via Help" -> "Ali Reza"
+String arinaCleanName(String from) {
+  var s = from.trim();
+  s = s.replaceAll(RegExp(r'<[^>]*>'), '');
+  s = s.replaceAll(RegExp(r'\s+via\s+.*$', caseSensitive: false), '');
+  s = s.replaceAll('"', '').trim();
+  return s;
+}
+
+/// Name of the agent handling the ticket ('' when nobody is known).
+String arinaAgentName(ArinaTicketInfo info, List<ArinaArticle> articles) {
+  final owner = info.owner.trim();
+  if (owner.isNotEmpty && owner != '-' && !owner.contains('@')) return owner;
+  for (final a in articles.reversed) {
+    if (a.internal || !a.isAgent) continue;
+    final n = arinaCleanName(a.from);
+    if (n.isNotEmpty) return n;
+  }
+  if (owner.isNotEmpty && owner != '-') return owner;
+  return '';
+}
