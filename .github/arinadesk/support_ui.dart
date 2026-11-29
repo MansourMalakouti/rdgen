@@ -11,6 +11,7 @@ import 'arina_ui_common.dart';
 import 'support_api.dart';
 import 'support_store.dart';
 import 'ticket_store.dart';
+import 'ticket_submit.dart';
 import 'ticket_ui.dart';
 
 export 'ticket_ui.dart' show ArinaTicketStatus;
@@ -215,12 +216,16 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                     const SizedBox(height: 12),
                     TextField(
                       controller: _url,
+                      textDirection: TextDirection.ltr,
+                      textAlign: TextAlign.left,
                       decoration:
                           const InputDecoration(labelText: 'آدرس سامانه'),
                     ),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _user,
+                      textDirection: TextDirection.ltr,
+                      textAlign: TextAlign.left,
                       decoration: const InputDecoration(
                           labelText: 'نام کاربری (ایمیل)'),
                     ),
@@ -228,6 +233,8 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                     TextField(
                       controller: _pass,
                       obscureText: true,
+                      textDirection: TextDirection.ltr,
+                      textAlign: TextAlign.left,
                       decoration:
                           const InputDecoration(labelText: 'رمز عبور'),
                     ),
@@ -302,12 +309,12 @@ class _RequestDialogState extends State<_RequestDialog> {
     super.dispose();
   }
 
-  String _deviceFooter() {
-    var host = '';
+  String _hostName() {
     try {
-      host = Platform.localHostname;
-    } catch (_) {}
-    return host.isEmpty ? '' : '--\nComputer: $host';
+      return Platform.localHostname;
+    } catch (_) {
+      return '';
+    }
   }
 
   Future<void> _openSettings() async {
@@ -345,25 +352,14 @@ class _RequestDialogState extends State<_RequestDialog> {
       _error = null;
     });
     try {
-      final footer = _deviceFooter();
-      final body = footer.isEmpty
-          ? (text.isEmpty ? title : text)
-          : '${text.isEmpty ? title : text}\n\n$footer';
-      final extra = <String, Object>{...kArinaZammadExtraFields};
-      if (kArinaFieldName.isNotEmpty) extra[kArinaFieldName] = name;
-      if (kArinaFieldPhone.isNotEmpty) extra[kArinaFieldPhone] = phone;
-      final plainId = widget.deviceId.replaceAll(RegExp(r'\s+'), '');
-      if (kArinaFieldDeviceId.isNotEmpty && plainId.isNotEmpty) {
-        extra[kArinaFieldDeviceId] = plainId;
-      }
-      final t = await arinaCreateTicket(
-        url: _settings.url,
-        user: _settings.user,
-        password: _settings.password,
-        group: kArinaZammadGroup,
+      final t = await arinaSubmitTicket(
+        settings: _settings,
+        deviceId: widget.deviceId,
+        name: name,
+        phone: phone,
         title: title,
-        body: body,
-        extra: extra,
+        text: text,
+        host: _hostName(),
       );
       // watch this ticket (status indicator + reply notification)
       try {
@@ -423,6 +419,8 @@ class _RequestDialogState extends State<_RequestDialog> {
             TextField(
               controller: _phone,
               enabled: !_sending,
+              textDirection: TextDirection.ltr,
+              textAlign: TextAlign.left,
               keyboardType: TextInputType.phone,
               decoration: const InputDecoration(labelText: 'شماره‌ی تماس'),
             ),
