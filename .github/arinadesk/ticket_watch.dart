@@ -97,3 +97,34 @@ Future<List<ArinaTicketEvent>> arinaPollTickets({
   }
   return events;
 }
+
+/// Called when the ticket was just looked at in the app: brings the stored
+/// state up to date and clears "unseen", so no notification repeats it.
+Future<void> arinaSyncTicket({
+  required ArinaTicketInfo info,
+  required List<ArinaArticle> articles,
+  required String appName,
+  String? baseDir,
+}) async {
+  final list = await loadArinaTickets(appName: appName, baseDir: baseDir);
+  var changed = false;
+  for (var i = 0; i < list.length; i++) {
+    final t = list[i];
+    if (t.id != info.id) continue;
+    final agentId = arinaLastAgentArticleId(articles);
+    final updated = t.copyWith(
+      title: info.title.isEmpty ? t.title : info.title,
+      status: arinaStatusOf(info.state, articles),
+      lastAgentArticleId: agentId > t.lastAgentArticleId ? agentId : null,
+      unseen: false,
+    );
+    if (updated.status != t.status ||
+        updated.lastAgentArticleId != t.lastAgentArticleId ||
+        updated.title != t.title ||
+        updated.unseen != t.unseen) {
+      list[i] = updated;
+      changed = true;
+    }
+  }
+  if (changed) await saveArinaTickets(list, appName: appName, baseDir: baseDir);
+}

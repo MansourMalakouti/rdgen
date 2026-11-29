@@ -113,6 +113,8 @@ class _ArinaCheckDialogState extends State<_ArinaCheckDialog> {
             : SingleChildScrollView(
                 child: SelectableText(
                   report,
+                  textDirection: TextDirection.ltr,
+                  textAlign: TextAlign.left,
                   style: const TextStyle(
                     fontFamily: 'Consolas',
                     fontFamilyFallback: ['Courier New'],

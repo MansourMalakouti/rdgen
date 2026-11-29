@@ -16,17 +16,25 @@ String arinaAppName() {
 /// Bundled by the patch script (flutter/assets/fonts, pubspec.yaml).
 const String kArinaFont = 'Vazirmatn';
 
-/// Applies the Persian font to everything inside [child].
+/// Applies the Persian font and right-to-left layout (labels and text start on
+/// the right) to everything inside [child].
 Widget arinaThemed(BuildContext context, Widget child) {
   final base = Theme.of(context);
-  return Theme(
-    data: base.copyWith(
-      textTheme: base.textTheme.apply(fontFamily: kArinaFont),
-      primaryTextTheme: base.primaryTextTheme.apply(fontFamily: kArinaFont),
+  return Directionality(
+    textDirection: TextDirection.rtl,
+    child: Theme(
+      data: base.copyWith(
+        textTheme: base.textTheme.apply(fontFamily: kArinaFont),
+        primaryTextTheme: base.primaryTextTheme.apply(fontFamily: kArinaFont),
+      ),
+      child: child,
     ),
-    child: child,
   );
 }
+
+/// True while the side panel keeps the window wide (dialogs then must not
+/// resize the window themselves).
+bool arinaPanelWide = false;
 
 /// Content width that fits the current window (dialogs use a 12 px outer
 /// margin and 20 px side padding, see [arinaDialogInset]/[arinaContentPadding]).
@@ -46,7 +54,7 @@ int _dialogDepth = 0;
 /// open and restores the size afterwards.
 Future<T?> arinaShowDialog<T>(BuildContext context, WidgetBuilder builder) async {
   var resized = false;
-  if (_dialogDepth == 0) {
+  if (_dialogDepth == 0 && !arinaPanelWide) {
     try {
       if (bind.isIncomingOnly()) {
         final home = getIncomingOnlyHomeSize();
