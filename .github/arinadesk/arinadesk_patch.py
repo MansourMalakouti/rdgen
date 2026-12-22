@@ -5,8 +5,8 @@ Target: RustDesk 1.5.3 (flutter/lib/desktop/pages/desktop_home_page.dart).
 
 Adds an "ArinaDesk tools" button area to the left pane of the home page and,
 for "incoming only" clients, a side panel that appears next to it (the window
-widens): the newest ticket with status, agent, details and conversation, a box
-to write a message, and the new-request form. Other clients keep a small dialog.
+widens): tickets with status, conversation and images, a box to write a
+message, and the new-request form. Other clients keep a small dialog.
 Buttons:
   1. "request support": opens the panel on the new-request form (Zammad ticket
      created through the REST API, credentials saved once in the app).
@@ -40,6 +40,7 @@ MARKER = "buildArinaTools"
 # extra Dart files shipped next to this script, copied into the RustDesk tree
 EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
+    "arina_attach.dart",
     "arina_config.dart",
     "arina_ui_common.dart",
     "jalali.dart",
@@ -77,6 +78,7 @@ FONT_YAML = (
 # import line added to the home page (anchor must exist exactly once)
 IMPORT_ANCHOR = "import 'package:flutter_hbb/consts.dart';"
 IMPORT_INSERT_LINES = (
+    "import 'package:flutter_hbb/arinadesk/arina_ui_common.dart';",
     "import 'package:flutter_hbb/arinadesk/side_pane.dart';",
     "import 'package:flutter_hbb/arinadesk/support_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/system_check_ui.dart';",
@@ -101,41 +103,23 @@ METHODS = r"""Widget buildArinaTools(BuildContext context) {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const ArinaTicketStatus(),
-          _arinaToolButton(
-              Icons.support_agent,
-              'درخواست پشتیبانی',
-              () => arinaOpenRequest(
+          ArinaToolButton(
+              icon: Icons.support_agent,
+              label: 'درخواست پشتیبانی',
+              primary: true,
+              onPressed: () => arinaOpenRequest(
                   context, gFFI.serverModel.serverId.text.trim())),
-          const SizedBox(height: 6),
-          _arinaToolButton(
-              Icons.forum_outlined,
-              'پیگیری تیکت‌ها',
-              () => arinaOpenTrack(
+          const SizedBox(height: 8),
+          ArinaToolButton(
+              icon: Icons.forum_outlined,
+              label: 'پیگیری تیکت‌ها',
+              onPressed: () => arinaOpenTrack(
                   context, gFFI.serverModel.serverId.text.trim())),
-          const SizedBox(height: 6),
-          _arinaToolButton(
-              Icons.speed, 'بررسی سریع سیستم', () => showArinaSystemCheck(context)),
-        ],
-      ),
-    );
-  }
-
-  Widget _arinaToolButton(IconData icon, String label, VoidCallback onPressed) {
-    return OutlinedButton(
-      onPressed: onPressed,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(icon, size: 16),
-          const SizedBox(width: 6),
-          Flexible(
-            child: AutoSizeText(
-              label,
-              style: const TextStyle(fontFamily: 'Vazirmatn'),
-              maxLines: 1,
-              minFontSize: 9,
-            ),
-          ),
+          const SizedBox(height: 8),
+          ArinaToolButton(
+              icon: Icons.speed,
+              label: 'بررسی سریع سیستم',
+              onPressed: () => showArinaSystemCheck(context)),
         ],
       ),
     );

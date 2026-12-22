@@ -1,13 +1,16 @@
 // ArinaDesk side panel for "incoming only" clients: the window widens and the
-// right side shows the newest ticket (status, agent, details, conversation, a
-// box to write a message) or the new-request form. No browser needed.
+// right side shows tickets (status, conversation, images, reply box) or the
+// new-request form. No browser needed.
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
+import 'arina_attach.dart';
 import 'arina_config.dart';
 import 'arina_ui_common.dart';
 import 'jalali.dart';
@@ -53,7 +56,10 @@ class ArinaSidePane extends StatelessWidget {
         return Expanded(
           child: arinaThemed(
             context,
-            _PaneBody(key: ValueKey(req.token), request: req),
+            ArinaAppear(
+              key: ValueKey(req.token),
+              child: _PaneBody(request: req),
+            ),
           ),
         );
       },
@@ -76,9 +82,18 @@ class _PaneBodyState extends State<_PaneBody> {
   int? _selectedId;
   ArinaTicketInfo? _info;
   List<ArinaArticle> _articles = [];
+  Map<int, List<ArinaRemoteFile>> _files = {};
+  final Map<int, Future<Uint8List>> _downloads = {};
+  final List<ArinaFile> _replyFiles = [];
+  final List<ArinaFile> _newFiles = [];
   bool _loading = false;
+  bool _sending = false;
+  bool _attaching = false;
+  bool _listOpen = false;
+  bool _details = false;
   String? _error;
   String? _notice;
+  String? _formError;
   Timer? _timer;
   final _scroll = ScrollController();
 
@@ -87,8 +102,16 @@ class _PaneBodyState extends State<_PaneBody> {
   final _title = TextEditingController();
   final _body = TextEditingController();
   final _reply = TextEditingController();
-  bool _sending = false;
-  String? _formError;
+  late final FocusNode _replyFocus = FocusNode(onKeyEvent: (node, event) {
+    // Enter sends, Shift+Enter makes a new line
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.enter &&
+        !HardwareKeyboard.instance.isShiftPressed) {
+      _sendReply();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  });
 
   @override
   void initState() {
@@ -104,6 +127,7 @@ class _PaneBodyState extends State<_PaneBody> {
   void dispose() {
     _timer?.cancel();
     _scroll.dispose();
+    _replyFocus.dispose();
     _name.dispose();
     _phone.dispose();
     _title.dispose();
@@ -112,9 +136,11 @@ class _PaneBodyState extends State<_PaneBody> {
     super.dispose();
   }
 
+  Future<ArinaSupportSettings> _loadSettings() =>
+      loadArinaSettings(appName: arinaAppName(), defaultUrl: kArinaZammadUrl);
+
   Future<void> _init() async {
-    final s = await loadArinaSettings(
-        appName: arinaAppName(), defaultUrl: kArinaZammadUrl);
+    final s = await _loadSettings();
     final tickets = await loadArinaTickets(appName: arinaAppName());
     if (!mounted) return;
     setState(() {
@@ -127,27 +153,23 @@ class _PaneBodyState extends State<_PaneBody> {
       if (_mode == 'view' && _selectedId == null) _mode = 'new';
     });
     if (!s.hasCredentials) {
-      await _askCredentials();
+      await _openSettings();
     } else if (_mode == 'view') {
       await _refresh();
     }
   }
 
-  Future<void> _askCredentials() async {
-    final saved = await showArinaSupportSettings(context);
-    final s = await loadArinaSettings(
-        appName: arinaAppName(), defaultUrl: kArinaZammadUrl);
+  Future<void> _openSettings() async {
+    await showArinaSupportSettings(context);
+    final s = await _loadSettings();
     if (!mounted) return;
     setState(() {
       _settings = s;
-      if (!s.hasCredentials) {
-        _error =
-            'برای استفاده، نام کاربری و رمز عبور سامانه‌ی پشتیبانی را در تنظیمات وارد کنید.';
-      } else {
-        _error = null;
-      }
+      _error = s.hasCredentials
+          ? null
+          : 'نام کاربری و رمز عبور سامانه‌ی پشتیبانی را در تنظیمات وارد کنید.';
     });
-    if (saved && s.hasCredentials && _mode == 'view') await _refresh();
+    if (s.hasCredentials && _mode == 'view') await _refresh();
   }
 
   Future<void> _refresh({bool silent = false}) async {
@@ -170,15 +192,22 @@ class _PaneBodyState extends State<_PaneBody> {
           user: _settings.user,
           password: _settings.password,
           id: id);
+      final grew = articles.length != _articles.length;
+      var files = _files;
+      if (grew) {
+        try {
+          files = await arinaListFiles(_settings, id);
+        } catch (_) {}
+      }
       await arinaSyncTicket(
           info: info, articles: articles, appName: arinaAppName());
       await ArinaTicketWatcher.instance.reload();
       final tickets = await loadArinaTickets(appName: arinaAppName());
       if (!mounted || _selectedId != id) return;
-      final grew = articles.length != _articles.length;
       setState(() {
         _info = info;
         _articles = articles;
+        _files = files;
         _tickets = tickets;
         _loading = false;
         _error = null;
@@ -196,42 +225,58 @@ class _PaneBodyState extends State<_PaneBody> {
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        _scroll.animateTo(_scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut);
       }
     });
+  }
+
+  void _select(int id) {
+    setState(() {
+      _listOpen = false;
+      if (id == _selectedId) return;
+      _selectedId = id;
+      _info = null;
+      _articles = [];
+      _files = {};
+      _downloads.clear();
+      _replyFiles.clear();
+      _reply.clear();
+      _notice = null;
+      _error = null;
+    });
+    _refresh();
   }
 
   void _switchMode(String mode) {
     setState(() {
       _mode = mode;
+      _listOpen = false;
       _notice = null;
       _formError = null;
     });
     if (mode == 'view' && _selectedId != null) _refresh();
   }
 
-  Future<void> _openSettings() async {
-    final saved = await showArinaSupportSettings(context);
-    if (!saved) return;
-    final s = await loadArinaSettings(
-        appName: arinaAppName(), defaultUrl: kArinaZammadUrl);
-    if (!mounted) return;
-    setState(() {
-      _settings = s;
-      _error = null;
-    });
-    if (_mode == 'view') await _refresh();
-  }
-
-  String _hostName() {
+  Future<void> _attach(List<ArinaFile> target, bool screenshot) async {
+    if (_attaching || _sending) return;
+    setState(() => _attaching = true);
     try {
-      return Platform.localHostname;
-    } catch (_) {
-      return '';
+      final added = screenshot
+          ? [await arinaTakeScreenshot()]
+          : await arinaPickImages();
+      if (!mounted) return;
+      setState(() => target.addAll(added));
+    } catch (e) {
+      showToast(e.toString());
+    } finally {
+      if (mounted) setState(() => _attaching = false);
     }
   }
 
   Future<void> _submitNew() async {
+    if (_sending) return;
     final title = _title.text.trim();
     final text = _body.text.trim();
     final name = _name.text.trim();
@@ -245,13 +290,11 @@ class _PaneBodyState extends State<_PaneBody> {
       problem = 'عنوان مشکل را بنویسید.';
     }
     if (problem != null) {
-      setState(() {
-        _formError = problem;
-      });
+      setState(() => _formError = problem);
       return;
     }
     if (!_settings.hasCredentials) {
-      await _askCredentials();
+      await _openSettings();
       if (!_settings.hasCredentials) return;
     }
     setState(() {
@@ -260,9 +303,11 @@ class _PaneBodyState extends State<_PaneBody> {
     });
     try {
       var deviceId = widget.request.deviceId;
-      if (deviceId.isEmpty) {
-        deviceId = gFFI.serverModel.serverId.text.trim();
-      }
+      if (deviceId.isEmpty) deviceId = gFFI.serverModel.serverId.text.trim();
+      var host = '';
+      try {
+        host = Platform.localHostname;
+      } catch (_) {}
       final t = await arinaSubmitTicket(
         settings: _settings,
         deviceId: deviceId,
@@ -270,8 +315,17 @@ class _PaneBodyState extends State<_PaneBody> {
         phone: phone,
         title: title,
         text: text,
-        host: _hostName(),
+        host: host,
       );
+      // the ticket exists now: a failed upload must not create it twice
+      String? uploadError;
+      if (_newFiles.isNotEmpty) {
+        try {
+          await arinaSendFiles(_settings, t.id, '', _newFiles);
+        } catch (e) {
+          uploadError = e.toString();
+        }
+      }
       try {
         await ArinaTicketWatcher.instance.onTicketCreated(ArinaTrackedTicket(
           id: t.id,
@@ -299,222 +353,347 @@ class _PaneBodyState extends State<_PaneBody> {
         _mode = 'view';
         _info = null;
         _articles = [];
-        _error = null;
-        _notice = 'درخواست شما ثبت شد (تیکت #${arinaFaDigits(t.number)}).';
+        _files = {};
+        _downloads.clear();
+        _replyFiles.clear();
+        if (uploadError != null) _replyFiles.addAll(_newFiles);
+        _notice = uploadError == null
+            ? 'درخواست شما ثبت شد (تیکت #${arinaFaDigits(t.number)}).'
+            : 'تیکت ثبت شد ولی تصویر ارسال نشد؛ از کادر پیام دوباره بفرستید.';
         _title.clear();
         _body.clear();
+        _newFiles.clear();
       });
       await _refresh();
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _formError = e.toString();
-      });
+      setState(() => _formError = e.toString());
     } finally {
-      if (mounted) {
-        setState(() {
-          _sending = false;
-        });
-      }
+      if (mounted) setState(() => _sending = false);
     }
   }
 
   Future<void> _sendReply() async {
     final id = _selectedId;
     final text = _reply.text.trim();
-    if (id == null || text.isEmpty) return;
+    if (_sending || id == null || (text.isEmpty && _replyFiles.isEmpty)) return;
     setState(() {
       _sending = true;
       _error = null;
     });
     try {
-      await arinaSendReply(
-        url: _settings.url,
-        user: _settings.user,
-        password: _settings.password,
-        ticketId: id,
-        text: text,
-      );
+      if (_replyFiles.isEmpty) {
+        await arinaSendReply(
+            url: _settings.url,
+            user: _settings.user,
+            password: _settings.password,
+            ticketId: id,
+            text: text);
+      } else {
+        await arinaSendFiles(_settings, id, text, _replyFiles);
+      }
+      if (!mounted) return;
       _reply.clear();
+      _replyFiles.clear();
       await _refresh(silent: true);
       _scrollToEnd();
     } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-      });
+      if (mounted) setState(() => _error = e.toString());
     } finally {
-      if (mounted) {
-        setState(() {
-          _sending = false;
-        });
-      }
+      if (mounted) setState(() => _sending = false);
     }
   }
 
   // ------------------------------------------------------------------ UI
 
-  Widget _header() {
-    return Row(
-      children: [
-        const Expanded(
-          child: Text(
-            'پیگیری و ثبت تیکت',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-          ),
-        ),
-        IconButton(
-          tooltip: 'تازه‌سازی',
-          icon: const Icon(Icons.refresh, size: 20),
-          onPressed: (_mode == 'view' && !_loading) ? () => _refresh() : null,
-        ),
-        IconButton(
-          tooltip: 'تنظیمات حساب',
-          icon: const Icon(Icons.settings, size: 20),
-          onPressed: _openSettings,
-        ),
-        IconButton(
-          tooltip: 'بستن',
-          icon: const Icon(Icons.close, size: 20),
-          onPressed: () => ArinaPanel.instance.close(),
-        ),
-      ],
+  Widget _iconButton(String tip, IconData icon, VoidCallback? onTap) {
+    return IconButton(
+      tooltip: tip,
+      icon: Icon(icon, size: 20),
+      splashRadius: 18,
+      onPressed: onTap,
     );
   }
 
-  Widget _tab(String label, String mode) {
-    final selected = _mode == mode;
-    final child = Text(label);
-    return selected
-        ? ElevatedButton(onPressed: () => _switchMode(mode), child: child)
-        : OutlinedButton(onPressed: () => _switchMode(mode), child: child);
-  }
-
-  Widget _tabs() {
+  Widget _header(ArinaColors c) {
     return Row(
       children: [
-        Expanded(child: _tab('تیکت من', 'view')),
+        Container(
+          padding: const EdgeInsets.all(7),
+          decoration: BoxDecoration(
+              color: c.accent, borderRadius: BorderRadius.circular(12)),
+          child:
+              const Icon(Icons.support_agent, size: 18, color: Colors.white),
+        ),
         const SizedBox(width: 8),
-        Expanded(child: _tab('درخواست جدید', 'new')),
+        const Expanded(
+          child: Text('پشتیبانی آرینا',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        ),
+        if (_mode == 'view' && _tickets.length > 1)
+          _iconButton('همه‌ی تیکت‌ها', Icons.list_alt,
+              () => setState(() => _listOpen = !_listOpen)),
+        if (_mode == 'view')
+          _iconButton(
+              'تازه‌سازی', Icons.refresh, _loading ? null : () => _refresh()),
+        _iconButton('تنظیمات حساب', Icons.settings_outlined, _openSettings),
+        _iconButton('بستن', Icons.close, () => ArinaPanel.instance.close()),
       ],
     );
   }
 
-  Widget _kv(String k, String v) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _tabs(ArinaColors c) {
+    Widget tab(String label, String mode) => Expanded(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => _switchMode(mode),
+            child: Center(
+              child: Text(label,
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: _mode == mode ? Colors.white : c.muted)),
+            ),
+          ),
+        );
+    return Container(
+      height: 40,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+          color: c.soft, borderRadius: BorderRadius.circular(13)),
+      child: Stack(
         children: [
-          Text('$k: ',
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-          Expanded(child: Text(v, style: const TextStyle(fontSize: 12))),
+          AnimatedAlign(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic,
+            alignment: _mode == 'view'
+                ? AlignmentDirectional.centerStart
+                : AlignmentDirectional.centerEnd,
+            child: FractionallySizedBox(
+              widthFactor: 0.5,
+              heightFactor: 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                    color: c.accent, borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ),
+          Material(
+            type: MaterialType.transparency,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [tab('تیکت من', 'view'), tab('درخواست جدید', 'new')],
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _infoCard() {
-    final info = _info;
-    if (info == null) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 16),
-        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      );
-    }
+  Widget _banner(String text, Color color) {
+    return ArinaAppear(
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+            color: color.withOpacity(0.12),
+            borderRadius: BorderRadius.circular(12)),
+        child: Text(text, style: TextStyle(fontSize: 12, color: color)),
+      ),
+    );
+  }
+
+  Widget _infoCard(ArinaColors c, ArinaTicketInfo info) {
     final status = arinaStatusOf(info.state, _articles);
-    final Color color;
-    final String statusText;
-    switch (status) {
-      case kArinaStatusAnswered:
-        color = Colors.green;
-        statusText = 'پاسخ داده شد';
-        break;
-      case kArinaStatusClosed:
-        color = Colors.grey;
-        statusText = 'بسته شد';
-        break;
-      default:
-        color = Colors.orange;
-        statusText = 'در انتظار پاسخ کارشناس';
+    var color = c.wait;
+    var label = 'در انتظار کارشناس';
+    var step = 1;
+    if (status == kArinaStatusAnswered) {
+      color = c.ok;
+      label = 'پاسخ داده شد';
+      step = 2;
+    } else if (status == kArinaStatusClosed) {
+      color = c.muted;
+      label = 'بسته شد';
+      step = 3;
     }
     final agent = arinaAgentName(info, _articles);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        border: Border.all(color: color.withOpacity(0.6)),
-        borderRadius: BorderRadius.circular(8),
-        color: color.withOpacity(0.06),
-      ),
+    Widget bar(int n, String text) => Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: Column(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 450),
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: step >= n ? color : c.soft,
+                      borderRadius: BorderRadius.circular(4)),
+                ),
+                const SizedBox(height: 3),
+                Text(text, style: TextStyle(fontSize: 10, color: c.muted)),
+              ],
+            ),
+          ),
+        );
+    final details = <String>[
+      'وضعیت: ${arinaStateFa(info.state)}',
+      if (info.group.isNotEmpty) 'گروه: ${info.group}',
+      if (info.priority.isNotEmpty) 'اولویت: ${arinaPriorityFa(info.priority)}',
+      if (info.createdAt != null)
+        'تاریخ ثبت: ${arinaJalaliDateTime(info.createdAt)}',
+      if (info.updatedAt != null)
+        'آخرین تغییر: ${arinaJalaliDateTime(info.updatedAt)}',
+    ];
+    return ArinaCard(
+      onTap: () => setState(() => _details = !_details),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              const Text('وضعیت تیکت: ',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              Container(
-                width: 10,
-                height: 10,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              Expanded(
+                child: Text(info.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.bold)),
               ),
-              const SizedBox(width: 6),
-              Text(statusText, style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(width: 6),
-              Text('(${arinaStateFa(info.state)})',
-                  style: const TextStyle(fontSize: 11)),
+              const SizedBox(width: 8),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 350),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                    color: color.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(20)),
+                child: Text(label,
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: color)),
+              ),
             ],
           ),
-          const SizedBox(height: 6),
-          _kv('کارشناس', agent.isEmpty ? 'هنوز تعیین نشده' : agent),
-          const SizedBox(height: 10),
-          const Text('سایر اطلاعات',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-          _kv('شماره تیکت', arinaFaDigits(info.number)),
-          _kv('عنوان', info.title),
-          if (info.group.isNotEmpty) _kv('گروه', info.group),
-          if (info.priority.isNotEmpty) _kv('اولویت', arinaPriorityFa(info.priority)),
-          if (info.createdAt != null)
-            _kv('تاریخ ثبت', arinaJalaliDateTime(info.createdAt)),
-          if (info.updatedAt != null)
-            _kv('آخرین تغییر', arinaJalaliDateTime(info.updatedAt)),
+          const SizedBox(height: 4),
+          Text(
+              'تیکت #${arinaFaDigits(info.number)} · کارشناس: ${agent.isEmpty ? 'هنوز تعیین نشده' : agent}',
+              style: TextStyle(fontSize: 11, color: c.muted)),
+          const SizedBox(height: 8),
+          Row(children: [
+            bar(1, 'ثبت شد'),
+            bar(2, 'پاسخ کارشناس'),
+            bar(3, 'بسته شد'),
+          ]),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            alignment: Alignment.topCenter,
+            child: _details
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(details.join('\n'),
+                        style: const TextStyle(fontSize: 11, height: 1.7)),
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
         ],
       ),
     );
   }
 
-  Widget _bubble(ArinaArticle a) {
+  void _showImage(Uint8List bytes) {
+    arinaShowDialog<void>(
+      context,
+      (ctx) => Dialog(
+        insetPadding: arinaDialogInset,
+        child: Stack(
+          children: [
+            InteractiveViewer(maxScale: 6, child: Image.memory(bytes)),
+            IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: () => Navigator.of(ctx).pop(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _remoteFile(ArinaColors c, ArinaRemoteFile f) {
+    final id = _selectedId;
+    if (!f.isImage || id == null) {
+      return Text('پیوست: ${f.name}',
+          style: TextStyle(fontSize: 11, color: c.muted));
+    }
+    final future = _downloads.putIfAbsent(
+        f.id, () => arinaDownloadFile(_settings, id, f));
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: FutureBuilder<Uint8List>(
+        future: future,
+        builder: (context, snap) {
+          final data = snap.data;
+          if (data == null) {
+            return Text(
+                snap.hasError ? 'تصویر دریافت نشد.' : 'در حال دریافت تصویر…',
+                style: TextStyle(fontSize: 11, color: c.muted));
+          }
+          return InkWell(
+            onTap: () => _showImage(data),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.memory(data,
+                  width: 180, cacheWidth: 360, gaplessPlayback: true),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _bubble(ArinaColors c, ArinaArticle a) {
     final mine = a.isCustomer;
-    final color = mine ? Colors.blue : Colors.green;
     final name = arinaCleanName(a.from);
-    final who = mine ? 'شما' : (name.isEmpty ? 'کارشناس' : 'کارشناس ($name)');
+    final who = mine ? 'شما' : (name.isEmpty ? 'کارشناس' : name);
+    const big = Radius.circular(16);
+    const small = Radius.circular(4);
     return Align(
-      alignment:
-          mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 380),
+      alignment: mine
+          ? AlignmentDirectional.centerStart
+          : AlignmentDirectional.centerEnd,
+      child: ArinaAppear(
+        key: ValueKey(a.id),
         child: Container(
+          constraints: const BoxConstraints(maxWidth: 320),
           margin: const EdgeInsets.symmetric(vertical: 4),
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           decoration: BoxDecoration(
-            color: color.withOpacity(0.14),
-            border: Border.all(color: color.withOpacity(0.5)),
-            borderRadius: BorderRadius.circular(10),
+            color: mine ? c.accent.withOpacity(0.14) : c.soft,
+            borderRadius: BorderRadiusDirectional.only(
+              topStart: big,
+              topEnd: big,
+              bottomStart: mine ? small : big,
+              bottomEnd: mine ? big : small,
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(who,
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-              const SizedBox(height: 4),
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: mine ? c.accent : c.ok)),
               SelectableText(a.text.isEmpty ? '(بدون متن)' : a.text,
-                  style: const TextStyle(fontSize: 13)),
-              if (a.createdAt != null) ...[
-                const SizedBox(height: 4),
+                  style: const TextStyle(fontSize: 13, height: 1.6)),
+              for (final f in _files[a.id] ?? const <ArinaRemoteFile>[])
+                _remoteFile(c, f),
+              if (a.createdAt != null)
                 Text(arinaJalaliDateTime(a.createdAt),
-                    style: const TextStyle(fontSize: 10)),
-              ],
+                    style: TextStyle(fontSize: 10, color: c.muted)),
             ],
           ),
         ),
@@ -522,114 +701,132 @@ class _PaneBodyState extends State<_PaneBody> {
     );
   }
 
-  Widget _chat() {
-    final visible = _articles
-        .where((a) => !a.internal && (a.isAgent || a.isCustomer))
-        .toList();
-    return Container(
-      decoration: BoxDecoration(
-        border: Border.all(color: Colors.grey.withOpacity(0.5)),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: visible.isEmpty
-          ? const Center(
-              child: Text('هنوز پیامی ثبت نشده است.',
-                  style: TextStyle(fontSize: 12)))
-          : ListView.builder(
-              controller: _scroll,
-              padding: const EdgeInsets.all(8),
-              itemCount: visible.length,
-              itemBuilder: (context, i) => _bubble(visible[i]),
+  Widget _pending(ArinaColors c, List<ArinaFile> files) {
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 200),
+      child: files.isEmpty
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final f in files)
+                    Stack(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.memory(f.bytes,
+                              width: 72,
+                              height: 54,
+                              cacheWidth: 144,
+                              fit: BoxFit.cover),
+                        ),
+                        InkWell(
+                          onTap: _sending
+                              ? null
+                              : () => setState(() => files.remove(f)),
+                          child: Container(
+                            color: c.card,
+                            child: Icon(Icons.close, size: 15, color: c.bad),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
             ),
     );
   }
 
-  Widget _replyBox(bool closed) {
-    if (closed) {
-      return const Padding(
-        padding: EdgeInsets.only(top: 8),
-        child: Text(
-          'این تیکت بسته شده است. برای موضوع جدید، یک «درخواست جدید» ثبت کنید.',
-          style: TextStyle(fontSize: 12),
-        ),
+  Widget _spinner() => const SizedBox(
+        width: 18,
+        height: 18,
+        child: CircularProgressIndicator(strokeWidth: 2),
       );
+
+  Widget _replyBox(ArinaColors c, bool closed) {
+    if (closed) {
+      return _banner(
+          'این تیکت بسته شده است. برای موضوع جدید «درخواست جدید» ثبت کنید.',
+          c.muted);
     }
+    final busy = _sending || _attaching;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: TextField(
-              controller: _reply,
-              enabled: !_sending,
-              minLines: 1,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                hintText: 'پیام شما...',
-                border: OutlineInputBorder(),
-                isDense: true,
+          _pending(c, _replyFiles),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _iconButton('انتخاب عکس', Icons.image_outlined,
+                  busy ? null : () => _attach(_replyFiles, false)),
+              _iconButton('عکس از صفحه', Icons.screenshot_monitor,
+                  busy ? null : () => _attach(_replyFiles, true)),
+              Expanded(
+                child: TextField(
+                  controller: _reply,
+                  focusNode: _replyFocus,
+                  readOnly: _sending,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration:
+                      const InputDecoration(hintText: 'پیام شما…'),
+                ),
               ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          ElevatedButton(
-            onPressed: _sending ? null : _sendReply,
-            child: _sending
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('ارسال'),
+              _sending
+                  ? Padding(
+                      padding: const EdgeInsets.all(10), child: _spinner())
+                  : _iconButton('ارسال', Icons.send_rounded, _sendReply),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _picker() {
-    final value = _tickets.any((t) => t.id == _selectedId) ? _selectedId : null;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: DropdownButton<int>(
-        isExpanded: true,
-        value: value,
-        hint: const Text('انتخاب تیکت'),
-        items: [
-          for (final t in _tickets)
-            DropdownMenuItem<int>(
-              value: t.id,
-              child: Text(
-                '#${arinaFaDigits(t.number)}  ${t.title}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+  Widget _ticketList(ArinaColors c) {
+    return ListView.separated(
+      itemCount: _tickets.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (context, i) {
+        final t = _tickets[i];
+        return ArinaAppear(
+          child: ArinaCard(
+            onTap: () => _select(t.id),
+            child: Row(
+              children: [
+                Icon(Icons.confirmation_number_outlined,
+                    size: 18,
+                    color: t.id == _selectedId ? c.accent : c.muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('#${arinaFaDigits(t.number)}  ${t.title}',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12)),
+                ),
+              ],
             ),
-        ],
-        onChanged: (v) {
-          if (v == null) return;
-          setState(() {
-            _selectedId = v;
-            _info = null;
-            _articles = [];
-            _notice = null;
-            _error = null;
-          });
-          _refresh();
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _view() {
+  Widget _view(ArinaColors c) {
     if (_selectedId == null) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Icon(Icons.inbox_outlined, size: 48, color: c.muted),
+            const SizedBox(height: 8),
             const Text('هنوز تیکتی از این کامپیوتر ثبت نشده است.'),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             ElevatedButton(
               onPressed: () => _switchMode('new'),
               child: const Text('ثبت درخواست جدید'),
@@ -638,106 +835,104 @@ class _PaneBodyState extends State<_PaneBody> {
         ),
       );
     }
-    final closed = _info != null &&
-        arinaStatusOf(_info!.state, _articles) == kArinaStatusClosed;
+    if (_listOpen) return _ticketList(c);
+    final info = _info;
+    if (info == null) {
+      if (_error == null) return const ArinaSkeleton();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _banner(_error!, c.bad),
+          ElevatedButton.icon(
+            onPressed: _loading ? null : () => _refresh(),
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('تلاش دوباره'),
+          ),
+        ],
+      );
+    }
+    final visible = _articles
+        .where((a) => !a.internal && (a.isAgent || a.isCustomer))
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_tickets.length > 1) _picker(),
-        if (_notice != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(_notice!,
-                style: const TextStyle(color: Colors.green, fontSize: 13)),
-          ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(_error!,
-                style: const TextStyle(color: Colors.red, fontSize: 13)),
-          ),
-        _infoCard(),
-        const SizedBox(height: 10),
-        const Text('گفتگوهای مربوط به تیکت',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 4),
-        Expanded(child: _chat()),
-        _replyBox(closed),
+        if (_notice != null) _banner(_notice!, c.ok),
+        if (_error != null) _banner(_error!, c.bad),
+        _infoCard(c, info),
+        const SizedBox(height: 8),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: Text('هنوز پیامی ثبت نشده است.',
+                      style: TextStyle(fontSize: 12, color: c.muted)))
+              : ListView.builder(
+                  controller: _scroll,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: visible.length,
+                  itemBuilder: (context, i) => _bubble(c, visible[i]),
+                ),
+        ),
+        _replyBox(
+            c, arinaStatusOf(info.state, _articles) == kArinaStatusClosed),
       ],
     );
   }
 
-  Widget _form() {
+  Widget _field(TextEditingController controller, String label,
+      {bool ltr = false, int lines = 1}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: controller,
+        enabled: !_sending,
+        minLines: lines,
+        maxLines: lines == 1 ? 1 : lines * 2,
+        textDirection: ltr ? TextDirection.ltr : null,
+        textAlign: ltr ? TextAlign.left : TextAlign.start,
+        decoration:
+            InputDecoration(labelText: label, alignLabelWithHint: true),
+      ),
+    );
+  }
+
+  Widget _form(ArinaColors c) {
+    final busy = _sending || _attaching;
     return SingleChildScrollView(
+      padding: const EdgeInsets.only(top: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(_error!,
-                  style: const TextStyle(color: Colors.red, fontSize: 13)),
-            ),
-          if (kArinaFieldName.isNotEmpty) ...[
-            TextField(
-              controller: _name,
-              enabled: !_sending,
-              decoration: const InputDecoration(labelText: 'نام درخواست‌دهنده'),
-            ),
-            const SizedBox(height: 8),
-          ],
-          if (kArinaFieldPhone.isNotEmpty) ...[
-            TextField(
-              controller: _phone,
-              enabled: !_sending,
-              textDirection: TextDirection.ltr,
-              textAlign: TextAlign.left,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'شماره‌ی تماس'),
-            ),
-            const SizedBox(height: 8),
-          ],
-          TextField(
-            controller: _title,
-            enabled: !_sending,
-            maxLength: 120,
-            decoration: const InputDecoration(
-              labelText: 'عنوان مشکل',
-              counterText: '',
-            ),
+          if (_error != null) _banner(_error!, c.bad),
+          if (kArinaFieldName.isNotEmpty) _field(_name, 'نام درخواست‌دهنده'),
+          if (kArinaFieldPhone.isNotEmpty)
+            _field(_phone, 'شماره‌ی تماس', ltr: true),
+          _field(_title, 'عنوان مشکل'),
+          _field(_body, 'شرح مشکل', lines: 5),
+          _pending(c, _newFiles),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton.icon(
+                onPressed: busy ? null : () => _attach(_newFiles, false),
+                icon: const Icon(Icons.image_outlined, size: 18),
+                label: const Text('انتخاب عکس'),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : () => _attach(_newFiles, true),
+                icon: const Icon(Icons.screenshot_monitor, size: 18),
+                label: const Text('عکس از صفحه'),
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _body,
-            enabled: !_sending,
-            minLines: 6,
-            maxLines: 12,
-            decoration: const InputDecoration(
-              labelText: 'شرح مشکل',
-              alignLabelWithHint: true,
-              border: OutlineInputBorder(),
-            ),
-          ),
+          const SizedBox(height: 4),
+          Text('شناسه و نام این کامپیوتر خودکار همراه درخواست ارسال می‌شود.',
+              style: TextStyle(fontSize: 11, color: c.muted)),
           const SizedBox(height: 8),
-          const Text(
-            'شناسه و نام این کامپیوتر خودکار همراه درخواست ارسال می‌شود.',
-            style: TextStyle(fontSize: 11),
-          ),
-          if (_formError != null) ...[
-            const SizedBox(height: 8),
-            Text(_formError!,
-                style: const TextStyle(color: Colors.red, fontSize: 13)),
-          ],
-          const SizedBox(height: 12),
+          if (_formError != null) _banner(_formError!, c.bad),
           ElevatedButton(
-            onPressed: _sending ? null : _submitNew,
-            child: _sending
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('ثبت درخواست'),
+            onPressed: busy ? null : _submitNew,
+            child: _sending ? _spinner() : const Text('ثبت درخواست'),
           ),
         ],
       ),
@@ -746,27 +941,34 @@ class _PaneBodyState extends State<_PaneBody> {
 
   @override
   Widget build(BuildContext context) {
+    final c = ArinaColors.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final h = constraints.hasBoundedHeight ? constraints.maxHeight : 640.0;
         return SizedBox(
           height: h,
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(color: Colors.grey.withOpacity(0.4)),
+          child: Material(
+            color: c.bg,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _header(c),
+                  const SizedBox(height: 10),
+                  _tabs(c),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      child: KeyedSubtree(
+                        key: ValueKey('$_mode$_listOpen'),
+                        child: _mode == 'new' ? _form(c) : _view(c),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _header(),
-                const SizedBox(height: 6),
-                _tabs(),
-                const SizedBox(height: 10),
-                Expanded(child: _mode == 'new' ? _form() : _view()),
-              ],
             ),
           ),
         );
