@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ArinaDesk UI patch for the RustDesk Flutter client.
 
-Target: RustDesk 1.5.3 (flutter/lib/desktop/pages/desktop_home_page.dart).
+Target: RustDesk 1.5.3 - 1.5.5 (desktop_home_page.dart and main.dart).
 
 Adds an "ArinaDesk tools" button area to the left pane of the home page and,
 for "incoming only" clients, a side panel that appears next to it (the window
@@ -11,11 +11,14 @@ Buttons:
   1. "request support": opens the panel on the new-request form (Zammad ticket
      created through the REST API, credentials saved once in the app).
   2. "track tickets": opens the panel on the newest ticket.
-  3. "quick system check": disk, RAM, uptime, adapters, DNS and connectivity
-     checks done natively (dart:ffi / dart:io), no PowerShell or cmd involved.
+  3. "quick system check": health card with native checks (dart:ffi /
+     dart:io), no PowerShell or cmd involved.
 Plus a status line for the newest ticket created from this computer (waiting /
 answered / closed) and a sound + window-to-front notification when an agent
 replies or closes it.
+
+The "Ready" line of incoming-only clients becomes a status card, which also
+shows when a technician is connected (reported by the connection manager).
 
 It also bundles the Vazirmatn font (downloaded at build time, checksum
 verified, SIL OFL licence) and registers it in flutter/pubspec.yaml.
@@ -42,6 +45,7 @@ EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_attach.dart",
     "arina_config.dart",
+    "arina_status.dart",
     "arina_ui_common.dart",
     "jalali.dart",
     "panel_controller.dart",
@@ -78,6 +82,7 @@ FONT_YAML = (
 # import line added to the home page (anchor must exist exactly once)
 IMPORT_ANCHOR = "import 'package:flutter_hbb/consts.dart';"
 IMPORT_INSERT_LINES = (
+    "import 'package:flutter_hbb/arinadesk/arina_status.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_ui_common.dart';",
     "import 'package:flutter_hbb/arinadesk/side_pane.dart';",
     "import 'package:flutter_hbb/arinadesk/support_ui.dart';",
@@ -124,6 +129,36 @@ METHODS = r"""Widget buildArinaTools(BuildContext context) {
       ),
     );
   }"""
+
+# the status line under the home page becomes our status card
+STATUS_ANCHOR = "OnlineStatusWidget("
+STATUS_NEW = "ArinaStatusBar("
+
+# the connection manager (main.dart) reports who is connected
+MAIN_PAGE = "flutter/lib/main.dart"
+MAIN_IMPORT_ANCHOR = "import 'consts.dart';"
+MAIN_IMPORT = "import 'package:flutter_hbb/arinadesk/arina_status.dart';"
+CM_ANCHOR = "await initEnv(kAppTypeConnectionManager);"
+CM_INSERT = "arinaStartSessionReporter();"
+
+
+def patch_main(root):
+    path = root / MAIN_PAGE
+    if not path.is_file():
+        fail("file not found: %s" % path)
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        src = f.read()
+    if CM_INSERT in src:
+        return
+    nl = "\r\n" if "\r\n" in src else "\n"
+    for anchor in (MAIN_IMPORT_ANCHOR, CM_ANCHOR):
+        if src.count(anchor) != 1:
+            fail("main.dart anchor found %d times: %s" % (src.count(anchor), anchor))
+    src = src.replace(MAIN_IMPORT_ANCHOR, MAIN_IMPORT_ANCHOR + nl + MAIN_IMPORT, 1)
+    src = src.replace(CM_ANCHOR, CM_ANCHOR + nl + "  " + CM_INSERT, 1)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src)
+    print("ArinaDesk patch applied to %s" % MAIN_PAGE)
 
 
 def fail(msg):
@@ -190,6 +225,7 @@ def main():
         fail("file not found: %s" % path)
 
     install_fonts(root)
+    patch_main(root)
 
     # copy the extra Dart files (always, they are ours and safe to overwrite)
     here = pathlib.Path(__file__).resolve().parent
@@ -215,6 +251,7 @@ def main():
     for name, anchor in (("import anchor", IMPORT_ANCHOR),
                          ("list anchor", LIST_ANCHOR),
                          ("pane anchor", PANE_ANCHOR),
+                         ("status anchor", STATUS_ANCHOR),
                          ("method anchor", METHOD_ANCHOR)):
         n = src.count(anchor)
         if n != 1:
@@ -223,6 +260,7 @@ def main():
     src = src.replace(IMPORT_ANCHOR, IMPORT_ANCHOR + nl + nl.join(IMPORT_INSERT_LINES), 1)
     src = src.replace(LIST_ANCHOR, LIST_ANCHOR + nl + "      " + LIST_INSERT, 1)
     src = src.replace(PANE_ANCHOR, PANE_INSERT + nl + "        " + PANE_ANCHOR, 1)
+    src = src.replace(STATUS_ANCHOR, STATUS_NEW, 1)
 
     methods = METHODS.replace("\r\n", "\n").replace("\n", nl)
     src = src.replace(METHOD_ANCHOR, methods + nl + nl + "  " + METHOD_ANCHOR, 1)
