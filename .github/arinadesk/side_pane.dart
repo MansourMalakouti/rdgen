@@ -424,7 +424,7 @@ class _PaneBodyState extends State<_PaneBody> {
         ),
         const SizedBox(width: 8),
         const Expanded(
-          child: Text('پشتیبانی آرینا',
+          child: Text('پشتیبانی آرینت',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
