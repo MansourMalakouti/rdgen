@@ -2,8 +2,8 @@
 // right side shows tickets (status, conversation, images, reply box) or the
 // new-request form. No browser needed.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -225,7 +225,8 @@ class _PaneBodyState extends State<_PaneBody> {
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
-        _scroll.animateTo(_scroll.position.maxScrollExtent,
+        // the chat is reversed: offset 0 is the newest message
+        _scroll.animateTo(0,
             duration: const Duration(milliseconds: 300),
             curve: Curves.easeOut);
       }
@@ -316,16 +317,15 @@ class _PaneBodyState extends State<_PaneBody> {
         title: title,
         text: text,
         host: host,
+        attachments: [
+          for (final file in _newFiles)
+            {
+              'filename': file.name,
+              'data': base64Encode(file.bytes),
+              'mime-type': file.mime,
+            }
+        ],
       );
-      // the ticket exists now: a failed upload must not create it twice
-      String? uploadError;
-      if (_newFiles.isNotEmpty) {
-        try {
-          await arinaSendFiles(_settings, t.id, '', _newFiles);
-        } catch (e) {
-          uploadError = e.toString();
-        }
-      }
       try {
         await ArinaTicketWatcher.instance.onTicketCreated(ArinaTrackedTicket(
           id: t.id,
@@ -356,10 +356,7 @@ class _PaneBodyState extends State<_PaneBody> {
         _files = {};
         _downloads.clear();
         _replyFiles.clear();
-        if (uploadError != null) _replyFiles.addAll(_newFiles);
-        _notice = uploadError == null
-            ? 'درخواست شما ثبت شد (تیکت #${arinaFaDigits(t.number)}).'
-            : 'تیکت ثبت شد ولی تصویر ارسال نشد؛ از کادر پیام دوباره بفرستید.';
+        _notice = 'درخواست شما ثبت شد (تیکت #${arinaFaDigits(t.number)}).';
         _title.clear();
         _body.clear();
         _newFiles.clear();
@@ -866,11 +863,21 @@ class _PaneBodyState extends State<_PaneBody> {
               ? Center(
                   child: Text('هنوز پیامی ثبت نشده است.',
                       style: TextStyle(fontSize: 12, color: c.muted)))
-              : ListView.builder(
+              // all messages are built at once, so images loading above do
+              // not make the position jump
+              : Scrollbar(
                   controller: _scroll,
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  itemCount: visible.length,
-                  itemBuilder: (context, i) => _bubble(c, visible[i]),
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    reverse: true,
+                    padding: const EdgeInsets.symmetric(
+                        vertical: 4, horizontal: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [for (final a in visible) _bubble(c, a)],
+                    ),
+                  ),
                 ),
         ),
         _replyBox(

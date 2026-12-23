@@ -80,7 +80,9 @@ Future<dynamic> _request(
           ContentType('application', 'json', charset: 'utf-8');
       req.add(utf8.encode(jsonEncode(body)));
     }
-    final resp = await req.close().timeout(const Duration(seconds: 20));
+    // uploads with images need longer
+    final wait = Duration(seconds: body == null ? 20 : 90);
+    final resp = await req.close().timeout(wait);
     final text = await resp
         .transform(utf8.decoder)
         .join()
@@ -156,6 +158,7 @@ Future<ArinaTicket> arinaCreateTicket({
   required String title,
   required String body,
   Map<String, Object> extra = const {},
+  List<Map<String, String>> attachments = const [],
 }) async {
   final j = await _request(
     'POST',
@@ -173,6 +176,7 @@ Future<ArinaTicket> arinaCreateTicket({
         'type': 'web',
         'internal': false,
         'content_type': 'text/plain',
+        if (attachments.isNotEmpty) 'attachments': attachments,
       },
     },
   );
@@ -247,6 +251,26 @@ DateTime? _date(dynamic v) {
 
 String _str(dynamic v) => (v ?? '').toString();
 
+/// A state may be renamed or custom: ask Zammad for its type, else go by name.
+Future<bool> _isClosed(
+    Map j, String url, String user, String password) async {
+  final name = _str(j['state']).trim().toLowerCase();
+  if (_closedName(name)) return true;
+  try {
+    final s = await _request('GET', url,
+        '/api/v1/ticket_states/${j['state_id']}?expand=true', user, password);
+    if (s is Map) {
+      return const ['closed', 'merged', 'removed']
+          .contains(_str(s['state_type']));
+    }
+  } catch (_) {}
+  return false;
+}
+
+bool _closedName(String s) =>
+    const ['closed', 'merged', 'removed', 'resolved', 'solved'].contains(s) ||
+    (s.startsWith('بسته'));
+
 Future<ArinaTicketInfo> arinaGetTicket({
   required String url,
   required String user,
@@ -262,7 +286,7 @@ Future<ArinaTicketInfo> arinaGetTicket({
     id: id,
     number: (j['number'] ?? id).toString(),
     title: _str(j['title']),
-    state: j['state'] is String ? j['state'] as String : '',
+    state: await _isClosed(j, url, user, password) ? 'closed' : _str(j['state']),
     owner: _str(j['owner']),
     group: _str(j['group']),
     priority: _str(j['priority']),
@@ -324,7 +348,7 @@ Future<List<ArinaArticle>> arinaGetArticles({
 /// the customer and the agents was written by an agent (notes included).
 String arinaStatusOf(String state, List<ArinaArticle> articles) {
   final s = state.trim().toLowerCase();
-  if (s == 'closed' || s == 'merged' || s == 'removed') {
+  if (_closedName(s)) {
     return kArinaStatusClosed;
   }
   for (final a in articles.reversed) {

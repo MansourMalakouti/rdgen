@@ -15,6 +15,7 @@ Future<ArinaTicket> arinaSubmitTicket({
   required String title,
   required String text,
   String host = '',
+  List<Map<String, String>> attachments = const [],
 }) {
   final main = text.trim().isEmpty ? title : text.trim();
   final body = host.isEmpty ? main : '$main\n\n--\nComputer: $host';
@@ -33,5 +34,6 @@ Future<ArinaTicket> arinaSubmitTicket({
     title: title,
     body: body,
     extra: extra,
+    attachments: attachments,
   );
 }
