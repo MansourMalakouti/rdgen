@@ -30,6 +30,7 @@ class ArinaPanel {
   int _token = 0;
   String _deviceId = '';
   Timer? _keepWide;
+  double _moved = 0; // how far the window went left when it got wider
 
   bool get isOpen => request.value != null;
 
@@ -54,6 +55,12 @@ class ArinaPanel {
     arinaPanelWide = wide;
     try {
       if (wide) {
+        // the panel is on the left: grow to the left, the home pane stays put
+        final pos = await windowManager.getPosition();
+        var x = pos.dx - kArinaPanelWidth;
+        if (pos.dx >= 0 && x < 0) x = 0;
+        _moved = pos.dx - x;
+        await windowManager.setPosition(Offset(x, pos.dy));
         await windowManager.setSize(_wideSize());
         // RustDesk re-fits the window to its left column whenever that column
         // changes height (for example when a new ticket status line appears);
@@ -72,6 +79,9 @@ class ArinaPanel {
         _keepWide?.cancel();
         _keepWide = null;
         await windowManager.setSize(getIncomingOnlyHomeSize());
+        final pos = await windowManager.getPosition();
+        await windowManager.setPosition(Offset(pos.dx + _moved, pos.dy));
+        _moved = 0;
       }
     } catch (_) {}
   }

@@ -3,19 +3,18 @@
 
 Target: RustDesk 1.5.3 - 1.5.5 (desktop_home_page.dart and main.dart).
 
-Adds an "ArinaDesk tools" button area to the left pane of the home page and,
-for "incoming only" clients, a side panel that appears next to it (the window
+Adds an "ArinaDesk tools" area to the left pane of the home page and, for
+"incoming only" clients, a side panel that appears left of it (the window
 widens): tickets with status, conversation and images, a box to write a
 message, and the new-request form. Other clients keep a small dialog.
-Buttons:
-  1. "request support": opens the panel on the new-request form (Zammad ticket
-     created through the REST API, credentials saved once in the app).
-  2. "track tickets": opens the panel on the newest ticket.
-  3. "quick system check": health card with native checks (dart:ffi /
+The area holds an announcement bar, the status of the newest ticket and two
+buttons:
+  1. "ticket and support request": opens the panel (newest ticket, or the
+     new-request form when there is none).
+  2. "quick system check": health card with native checks (dart:ffi /
      dart:io), no PowerShell or cmd involved.
-Plus a status line for the newest ticket created from this computer (waiting /
-answered / closed) and a sound + window-to-front notification when an agent
-replies or closes it.
+A sound + window-to-front notification tells when an agent replies or closes
+a ticket.
 
 The "Ready" line of incoming-only clients becomes a status card, which also
 shows when a technician is connected (reported by the connection manager).
@@ -45,6 +44,7 @@ EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_attach.dart",
     "arina_config.dart",
+    "arina_notice.dart",
     "arina_status.dart",
     "arina_ui_common.dart",
     "jalali.dart",
@@ -82,6 +82,7 @@ FONT_YAML = (
 # import line added to the home page (anchor must exist exactly once)
 IMPORT_ANCHOR = "import 'package:flutter_hbb/consts.dart';"
 IMPORT_INSERT_LINES = (
+    "import 'package:flutter_hbb/arinadesk/arina_notice.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_status.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_ui_common.dart';",
     "import 'package:flutter_hbb/arinadesk/side_pane.dart';",
@@ -93,8 +94,8 @@ IMPORT_INSERT_LINES = (
 LIST_ANCHOR = "if (!isOutgoingOnly) buildPasswordBoard(context),"
 LIST_INSERT = "if (!isOutgoingOnly) buildArinaTools(context),"
 
-# 1b) build(): the side panel goes right after the left pane (incoming-only only)
-PANE_ANCHOR = "if (!isIncomingOnly) const VerticalDivider(width: 1),"
+# 1b) build(): the side panel goes left of the home pane (incoming-only only)
+PANE_ANCHOR = "buildLeftPane(context),"
 PANE_INSERT = "if (isIncomingOnly) const ArinaSidePane(),"
 
 # 2) the class body: add our methods right before buildRightPane()
@@ -107,19 +108,20 @@ METHODS = r"""Widget buildArinaTools(BuildContext context) {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          ArinaNoticeBar(onChanged: () => _updateWindowSize()),
           const ArinaTicketStatus(),
           ArinaToolButton(
               icon: Icons.support_agent,
-              label: 'درخواست پشتیبانی',
+              label: 'تیکت و درخواست پشتیبانی',
               primary: true,
-              onPressed: () => arinaOpenRequest(
-                  context, gFFI.serverModel.serverId.text.trim())),
-          const SizedBox(height: 8),
-          ArinaToolButton(
-              icon: Icons.forum_outlined,
-              label: 'پیگیری تیکت‌ها',
-              onPressed: () => arinaOpenTrack(
-                  context, gFFI.serverModel.serverId.text.trim())),
+              onPressed: () {
+                final id = gFFI.serverModel.serverId.text.trim();
+                if (bind.isIncomingOnly()) {
+                  arinaOpenTrack(context, id);
+                } else {
+                  arinaOpenRequest(context, id);
+                }
+              }),
           const SizedBox(height: 8),
           ArinaToolButton(
               icon: Icons.speed,
