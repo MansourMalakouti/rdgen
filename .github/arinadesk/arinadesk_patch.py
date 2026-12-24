@@ -93,7 +93,8 @@ IMPORT_INSERT_LINES = (
 
 # 1) the children list of buildLeftPane(): add our widget after the password board
 LIST_ANCHOR = "if (!isOutgoingOnly) buildPasswordBoard(context),"
-LIST_INSERT = "if (!isOutgoingOnly) buildArinaTools(context),"
+# customer tools only; the technician build stays a plain client
+LIST_INSERT = "if (isIncomingOnly) buildArinaTools(context),"
 
 # 1b) build(): the side panel goes left of the home pane (incoming-only only)
 PANE_ANCHOR = "buildLeftPane(context),"

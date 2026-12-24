@@ -272,6 +272,11 @@ class _ArinaStatusBarState extends State<ArinaStatusBar>
 
   @override
   Widget build(BuildContext context) {
+    // technician builds keep RustDesk's own status line
+    if (!bind.isIncomingOnly()) {
+      return OnlineStatusWidget(
+          onSvcStatusChanged: widget.onSvcStatusChanged);
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
