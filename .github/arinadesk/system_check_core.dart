@@ -481,12 +481,25 @@ Future<List<ArinaCheck>> _internet(String host, int port) async {
         .isNotEmpty;
   } catch (_) {}
   final net = await _connectMs('1.1.1.1', 443);
+  var servers = <String>[];
+  try {
+    servers = _dnsServers();
+  } catch (_) {}
   final out = [
     ArinaCheck('اینترنت', net == null ? 'قطع است' : 'متصل ($net ms)',
         level: net == null ? ArinaLevel.bad : ArinaLevel.ok,
         hint: net == null ? 'کابل، Wi-Fi و مودم را بررسی کنید.' : ''),
-    ArinaCheck('DNS', dns ? 'سالم' : 'پاسخ نمی‌دهد',
+    ArinaCheck(
+        'DNS',
+        '${servers.isEmpty ? 'آدرس پیدا نشد' : servers.join('، ')}'
+            ' · ${dns ? 'پاسخ می‌دهد' : 'پاسخ نمی‌دهد'}',
         level: dns ? ArinaLevel.ok : ArinaLevel.bad),
+    ...await Future.wait([
+      _pingCheck('8.8.8.8'),
+      _pingCheck('217.218.127.127', label: 'DNS مخابرات'),
+      _pingCheck('soft98.ir'),
+      _pingCheck('google.com'),
+    ]),
   ];
   if (host.isNotEmpty) {
     final ms = await _connectMs(host, port);
@@ -497,6 +510,80 @@ Future<List<ArinaCheck>> _internet(String host, int port) async {
             : (ms > 500 ? ArinaLevel.warn : ArinaLevel.ok)));
   }
   return out;
+}
+
+/// DNS servers Windows is using, from GetNetworkParams (FIXED_INFO).
+List<String> _dnsServers() {
+  final fn = DynamicLibrary.open('iphlpapi.dll').lookupFunction<
+      Uint32 Function(Pointer<Uint8>, Pointer<Uint32>),
+      int Function(Pointer<Uint8>, Pointer<Uint32>)>('GetNetworkParams');
+  return using((a) {
+    final buf = a<Uint8>(8192);
+    final size = a<Uint32>()..value = 8192;
+    if (fn(buf, size) != 0) return <String>[];
+    final out = <String>[];
+    // first IP_ADDR_STRING at 272: next pointer, then a 16 byte ANSI address
+    var node = buf + 272;
+    while (node.address != 0 && out.length < 6) {
+      final ip = (node + 8).cast<Utf8>().toDartString();
+      if (ip.isNotEmpty) out.add(ip);
+      node = Pointer<Uint8>.fromAddress(node.cast<IntPtr>().value);
+    }
+    return out;
+  });
+}
+
+/// [replies, total ms] of 4 pings (blocking).
+List<int> _pingStats(int address) {
+  final ip = DynamicLibrary.open('iphlpapi.dll');
+  final create = ip.lookupFunction<IntPtr Function(), int Function()>(
+      'IcmpCreateFile');
+  final echo = ip.lookupFunction<
+      Uint32 Function(IntPtr, Uint32, Pointer<Uint8>, Uint16, Pointer<Void>,
+          Pointer<Uint8>, Uint32, Uint32),
+      int Function(int, int, Pointer<Uint8>, int, Pointer<Void>,
+          Pointer<Uint8>, int, int)>('IcmpSendEcho');
+  final close = ip.lookupFunction<Int32 Function(IntPtr),
+      int Function(int)>('IcmpCloseHandle');
+  return using((a) {
+    final h = create();
+    final data = a<Uint8>(32), reply = a<Uint8>(128);
+    var got = 0, sum = 0;
+    for (var i = 0; i < 4; i++) {
+      if (echo(h, address, data, 32, nullptr, reply, 128, 1000) > 0 &&
+          (reply + 4).cast<Uint32>().value == 0) {
+        got++;
+        sum += (reply + 8).cast<Uint32>().value;
+      }
+    }
+    close(h);
+    return [got, sum];
+  });
+}
+
+Future<List<int>> _pingInBackground(int address) =>
+    Isolate.run(() => _pingStats(address));
+
+Future<ArinaCheck> _pingCheck(String host, {String label = ''}) async {
+  final title = 'پینگ ${label.isEmpty ? host : '$label ($host)'}';
+  try {
+    final found = await InternetAddress.lookup(host,
+            type: InternetAddressType.IPv4)
+        .timeout(const Duration(seconds: 5));
+    final b = found.first.rawAddress;
+    final address = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+    final r = await _pingInBackground(address);
+    final got = r[0];
+    final ip = found.first.address == host ? '' : '${found.first.address} · ';
+    return ArinaCheck(
+        title,
+        got == 0
+            ? '${ip}پاسخ نمی‌دهد'
+            : '$ip${r[1] ~/ got} ms · ${(4 - got) * 25}٪ از دست رفته',
+        level: got == 4 ? ArinaLevel.ok : ArinaLevel.warn);
+  } catch (_) {
+    return ArinaCheck(title, 'نام پیدا نشد', level: ArinaLevel.warn);
+  }
 }
 
 /// Pings the default gateway 5 times (blocking, so run in an isolate).

@@ -1,4 +1,8 @@
 // ArinaDesk system health window.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' hide Dialog;
@@ -42,6 +46,49 @@ Future<List<Object>> _serverTarget() async {
     }
   } catch (_) {}
   return ['', _kRendezvousPort];
+}
+
+bool _reporting = false;
+
+/// Sends the health results to the panel, shortly after start and then every
+/// six hours.
+void startArinaHealthReport() {
+  if (_reporting) return;
+  _reporting = true;
+  Timer(const Duration(minutes: 2), _sendHealth);
+  Timer.periodic(const Duration(hours: 6), (_) => _sendHealth());
+}
+
+Future<void> _sendHealth() async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  try {
+    final target = await _serverTarget();
+    final checks = <Map<String, String>>[];
+    for (final step in arinaCheckSteps(
+        serverHost: target[0] as String, serverPort: target[1] as int)) {
+      try {
+        for (final c in await step.run().timeout(const Duration(seconds: 20))) {
+          checks.add(
+              {'title': c.title, 'value': c.value, 'level': c.level.name});
+        }
+      } catch (_) {}
+    }
+    final base = await bind.mainGetApiServer();
+    final req =
+        await client.postUrl(Uri.parse('$base/api/arinadesk/health'));
+    req.headers.contentType = ContentType.json;
+    req.add(utf8.encode(jsonEncode({
+      'id': await bind.mainGetMyId(),
+      'uuid': await bind.mainGetUuid(),
+      'host': Platform.localHostname,
+      'checks': checks,
+    })));
+    await (await req.close().timeout(const Duration(seconds: 15))).drain();
+  } catch (_) {
+    // the next round tries again
+  } finally {
+    client.close(force: true);
+  }
 }
 
 Future<void> showArinaSystemCheck(BuildContext context) {

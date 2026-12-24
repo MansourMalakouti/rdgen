@@ -102,6 +102,7 @@ class _ArinaStatusBarState extends State<ArinaStatusBar>
   @override
   void initState() {
     super.initState();
+    if (bind.isIncomingOnly()) startArinaHealthReport();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _update());
   }
 
