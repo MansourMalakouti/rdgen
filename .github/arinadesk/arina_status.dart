@@ -13,6 +13,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
+import 'arina_rating.dart';
 import 'arina_ui_common.dart';
 import 'jalali.dart';
 import 'support_store.dart';
@@ -96,6 +97,7 @@ class _ArinaStatusBarState extends State<ArinaStatusBar>
   Timer? _timer;
   _State _state = _State.connecting;
   _Session? _session;
+  String? _ratePeer;
 
   @override
   void initState() {
@@ -123,7 +125,17 @@ class _ArinaStatusBarState extends State<ArinaStatusBar>
     } else if (stateGlobal.svcStatus.value == SvcStatus.notReady) {
       state = _State.offline;
     }
-    final changed = state != _state;
+    var changed = state != _state;
+    final previous = _session;
+    if (session != null) {
+      if (_ratePeer != null) changed = true;
+      _ratePeer = null;
+    } else if (previous != null &&
+        DateTime.now().millisecondsSinceEpoch - previous.since >
+            kArinaRateAfterMs) {
+      _ratePeer = previous.peerId;
+      changed = true;
+    }
     setState(() {
       _state = state;
       _session = session;
@@ -273,7 +285,16 @@ class _ArinaStatusBarState extends State<ArinaStatusBar>
             type: MaterialType.transparency,
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 300),
-              child: _card(context),
+              child: _ratePeer == null
+                  ? _card(context)
+                  : ArinaRatingCard(
+                      key: const ValueKey('rating'),
+                      peerId: _ratePeer!,
+                      onDone: () {
+                        setState(() => _ratePeer = null);
+                        WidgetsBinding.instance.addPostFrameCallback(
+                            (_) => widget.onSvcStatusChanged?.call());
+                      }),
             ),
           ),
         ),

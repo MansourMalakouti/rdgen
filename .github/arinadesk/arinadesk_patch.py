@@ -46,6 +46,7 @@ EXTRA_FILES = (
     "arina_config.dart",
     "arina_notice.dart",
     "arina_status.dart",
+    "arina_rating.dart",
     "arina_ui_common.dart",
     "jalali.dart",
     "panel_controller.dart",
