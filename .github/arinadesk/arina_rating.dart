@@ -45,6 +45,7 @@ class ArinaRatingCard extends StatefulWidget {
 
 class _ArinaRatingCardState extends State<ArinaRatingCard> {
   static const _reasons = ['مشکل حل نشد', 'دیر پاسخ داده شد', 'برخورد مناسب نبود'];
+  static const _labels = ['خیلی ضعیف', 'ضعیف', 'متوسط', 'خوب', 'عالی'];
   final _comment = TextEditingController();
   final _picked = <String>{};
   int _stars = 0;
@@ -88,7 +89,8 @@ class _ArinaRatingCardState extends State<ArinaRatingCard> {
           color: c.accent.withOpacity(0.13),
           borderRadius: BorderRadius.circular(14)),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text('از پشتیبانی راضی بودید؟', style: _text(c.accent, 13)),
+        Text('به کیفیت کار کارشناس چه امتیازی می‌دهید؟',
+            textAlign: TextAlign.center, style: _text(c.accent, 13)),
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           for (var i = 1; i <= 5; i++)
             IconButton(
@@ -98,6 +100,18 @@ class _ArinaRatingCardState extends State<ArinaRatingCard> {
               onPressed: () => setState(() => _stars = i),
             ),
         ]),
+        // same direction as the stars, so each label sits at its own end
+        SizedBox(
+          width: 200,
+          child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('خیلی ضعیف', style: _text(c.accent, 10)),
+                Text('عالی', style: _text(c.accent, 10)),
+              ]),
+        ),
+        if (_stars > 0)
+          Text(_labels[_stars - 1], style: _text(c.accent, 12)),
         if (_stars == 1 || _stars == 2)
           Wrap(spacing: 6, runSpacing: 6, children: [
             for (final r in _reasons)
