@@ -877,7 +877,6 @@ String arinaReportText(List<ArinaCheck> checks) {
 
 // ------------------------------------------------------- installed software
 
-const int _hkcu = -2147483647;
 const _uninstall = r'Microsoft\Windows\CurrentVersion\Uninstall';
 
 List<String> _subKeys(int root, String path) =>
