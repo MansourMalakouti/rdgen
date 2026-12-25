@@ -250,6 +250,46 @@ def patch_home(root):
     print("ArinaDesk home applied to %s" % HOME_PAGE)
 
 
+UPDATER = "src/updater.rs"
+
+
+def patch_updater(root):
+    """Customer builds install updates by themselves and look every hour."""
+    path = root / UPDATER
+    if not path.is_file():
+        fail("file not found: %s" % path)
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        src = f.read()
+    if "fn arina_interval" in src:
+        return
+    edits = [
+        ("if !(manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {",
+         "if !(manually || config::is_incoming_only() || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {", 1),
+        ("let mut check_interval = DUR_ONE_DAY;", "let mut check_interval = arina_interval();", 1),
+        ("check_interval = DUR_ONE_DAY;", "check_interval = arina_interval();", 1),
+    ]
+    for anchor, new, count in edits:
+        if src.count(anchor) != count:
+            fail("updater.rs anchor found %d times: %s" % (src.count(anchor), anchor))
+        src = src.replace(anchor, new)
+    nl = "\r\n" if "\r\n" in src else "\n"
+    src += nl.join([
+        "",
+        "// ArinaDesk: a published release reaches customers within about an hour.",
+        "fn arina_interval() -> Duration {",
+        "    if config::is_incoming_only() {",
+        "        Duration::from_secs(60 * 60)",
+        "    } else {",
+        "        DUR_ONE_DAY",
+        "    }",
+        "}",
+        "",
+    ])
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src)
+    print("ArinaDesk patch applied to %s" % UPDATER)
+
+
 def fail(msg):
     print("ARINADESK PATCH ERROR: " + msg, file=sys.stderr)
     sys.exit(1)
@@ -316,6 +356,7 @@ def main():
     install_fonts(root)
     patch_main(root)
     patch_connection(root)
+    patch_updater(root)
 
     # copy the extra Dart files (always, they are ours and safe to overwrite)
     here = pathlib.Path(__file__).resolve().parent
