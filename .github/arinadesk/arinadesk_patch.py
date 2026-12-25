@@ -44,6 +44,7 @@ MARKER = "buildArinaTools"
 EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_access.dart",
+    "arina_id_card.dart",
     "arina_attach.dart",
     "arina_config.dart",
     "arina_notice.dart",
@@ -92,6 +93,7 @@ IMPORT_INSERT_LINES = (
     "import 'package:flutter_hbb/arinadesk/support_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/system_check_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_access.dart';",
+    "import 'package:flutter_hbb/arinadesk/arina_id_card.dart';",
 )
 
 # 1) the children list of buildLeftPane(): add our widget after the password board
@@ -221,43 +223,31 @@ def patch_connection(root):
     print("ArinaDesk patch applied to %s" % CONNECTION)
 
 
-LABEL_FN = """
-// ArinaDesk: Persian, right aligned labels on the customer build
-Widget arinaLabel(String key, String fa, TextStyle? style, double width) =>
-    bind.isIncomingOnly()
-        ? SizedBox(
-            width: width,
-            child: Text(fa, textAlign: TextAlign.right, style: style))
-        : Text(translate(key), style: style);
-"""
-
-
-def patch_labels(root):
+def patch_home(root):
+    """The customer home shows our ID card instead of tip, ID and password."""
     path = root / HOME_PAGE
     with open(path, "r", encoding="utf-8", newline="") as f:
         src = f.read()
-    if "Widget arinaLabel" in src:
+    if "const ArinaIdCard()" in src:
         return
     edits = [
-        (r'translate\("Your Desktop"\),',
-         lambda m: "bind.isIncomingOnly() ? '' : translate(\"Your Desktop\"),"),
-        (r'translate\("desk_tip"\),',
-         lambda m: "bind.isIncomingOnly() ? '\u200fبرای دریافت پشتیبانی، آیدی و رمز زیر را به کارشناس آرینت بدهید.' : translate(\"desk_tip\"), textAlign: bind.isIncomingOnly() ? TextAlign.right : null,"),
-        (r'Text\(\s*translate\("ID"\),\s*style:\s*(TextStyle\(.*?withOpacity\(0\.5\)\))\s*,?\s*\)',
-         lambda m: 'arinaLabel("ID", "آیدی", %s, 130)' % m.group(1)),
-        (r'AutoSizeText\(\s*translate\("One-time Password"\),\s*style:\s*(TextStyle\(.*?\))\s*,\s*maxLines: 1,\s*\)',
-         lambda m: 'arinaLabel("One-time Password", "رمز یک\u200cبارمصرف", %s, double.infinity)' % m.group(1)),
+        (r'buildTip\(context\),',
+         "if (!bind.isIncomingOnly()) buildTip(context),\n      "
+         "if (bind.isIncomingOnly()) const ArinaIdCard(),"),
+        (r'if \(!isOutgoingOnly\) buildIDBoard\(context\),',
+         "if (!isOutgoingOnly && !bind.isIncomingOnly()) buildIDBoard(context),"),
+        (r'if \(!isOutgoingOnly\) buildPasswordBoard\(context\),',
+         "if (!isOutgoingOnly && !bind.isIncomingOnly()) buildPasswordBoard(context),"),
         # no Quit button on the customer build
-        (r'if \(bind\.isIncomingOnly\(\)\) \{(?=\s*final quitButtonText)',
-         lambda m: "if (false) {"),
+        (r'if \(bind\.isIncomingOnly\(\)\) \{(?=\s*final quitButtonText)', "if (false) {"),
     ]
     for pattern, new in edits:
-        src, n = re.subn(pattern, new, src, flags=re.S)
+        src, n = re.subn(pattern, lambda m: new, src)
         if n != 1:
             fail("home page pattern matched %d times: %s" % (n, pattern))
     with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(src + LABEL_FN)
-    print("ArinaDesk labels applied to %s" % HOME_PAGE)
+        f.write(src)
+    print("ArinaDesk home applied to %s" % HOME_PAGE)
 
 
 def fail(msg):
@@ -326,7 +316,6 @@ def main():
     install_fonts(root)
     patch_main(root)
     patch_connection(root)
-    patch_labels(root)
 
     # copy the extra Dart files (always, they are ours and safe to overwrite)
     here = pathlib.Path(__file__).resolve().parent
@@ -378,6 +367,8 @@ def main():
         f.write(src)
 
     print("ArinaDesk patch applied to %s" % HOME_PAGE)
+    # last: it rewrites a line the list insert anchors on
+    patch_home(root)
 
 
 if __name__ == "__main__":

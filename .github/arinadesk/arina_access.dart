@@ -112,6 +112,27 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
   TextStyle _text(Color color, [double size = 12]) =>
       TextStyle(fontFamily: kArinaFont, fontSize: size, color: color);
 
+  Future<void> _pick() async {
+    final box = context.findRenderObject() as RenderBox;
+    final at = box.localToGlobal(Offset.zero);
+    final minutes = await showMenu<int>(
+        context: context,
+        position: RelativeRect.fromLTRB(at.dx, at.dy - 290, at.dx, 0),
+        constraints: BoxConstraints(minWidth: box.size.width),
+        items: [
+          for (final d in const [15, 30, 60, 120, 240, 480])
+            PopupMenuItem(
+                value: d,
+                height: 40,
+                child: Center(
+                    child: Text(d < 60 ? '$d دقیقه' : '${d ~/ 60} ساعت',
+                        textDirection: TextDirection.rtl,
+                        style: const TextStyle(
+                            fontFamily: kArinaFont, fontSize: 13)))),
+        ]);
+    if (minutes != null && mounted) await _grant(minutes);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = ArinaColors.of(context);
@@ -119,32 +140,43 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
     String two(int n) => n.toString().padLeft(2, '0');
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Directionality(
-        textDirection: TextDirection.rtl,
-        child: Column(children: [
-          if (until != null) ...[
-            Text(
-                'دسترسی بدون تأیید فعال است تا ${two(until.hour)}:${two(until.minute)}',
-                textAlign: TextAlign.center,
-                style: _text(c.bad)),
-            TextButton(
-                onPressed: _revoke,
-                child: Text('لغو دسترسی', style: _text(c.accent))),
-          ] else ...[
-            Text('اجازه دسترسی بدون تأیید برای:',
-                textAlign: TextAlign.center, style: _text(c.accent, 11)),
-            Wrap(alignment: WrapAlignment.center, children: [
-              for (final d in const [15, 30, 60, 120, 240, 480])
-                TextButton(
-                    onPressed: _busy ? null : () => _grant(d),
-                    child: Text(
-                        d < 60 ? '$d دقیقه' : '${d ~/ 60} ساعت',
-                        style: _text(c.accent))),
-            ]),
-          ],
-          if (_error != null) Text(_error!, style: _text(c.bad, 11)),
-        ]),
-      ),
+      child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (until == null)
+              ArinaToolButton(
+                  icon: Icons.lock_clock,
+                  label: 'دسترسی بدون تأیید',
+                  onPressed: () {
+                    if (!_busy) _pick();
+                  })
+            else
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                decoration: BoxDecoration(
+                    color: c.wait.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(12)),
+                child: Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: Row(children: [
+                    Icon(Icons.lock_open, size: 18, color: c.wait),
+                    const SizedBox(width: 8),
+                    Expanded(
+                        child: Text(
+                            'دسترسی آزاد تا ${two(until.hour)}:${two(until.minute)}',
+                            style: _text(c.wait))),
+                    TextButton(
+                        onPressed: _revoke,
+                        child: Text('لغو', style: _text(c.bad))),
+                  ]),
+                ),
+              ),
+            if (_error != null)
+              Text(_error!,
+                  textAlign: TextAlign.center,
+                  textDirection: TextDirection.rtl,
+                  style: _text(c.bad, 11)),
+          ]),
     );
   }
 }
