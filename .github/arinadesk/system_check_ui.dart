@@ -57,6 +57,8 @@ void startArinaHealthReport() {
   _reporting = true;
   Timer(const Duration(minutes: 2), _sendHealth);
   Timer.periodic(const Duration(hours: 6), (_) => _sendHealth());
+  Timer(const Duration(minutes: 3), _sendSoftware);
+  Timer.periodic(const Duration(hours: 24), (_) => _sendSoftware());
 }
 
 Future<void> _sendHealth() async {
@@ -82,6 +84,30 @@ Future<void> _sendHealth() async {
       'uuid': await bind.mainGetUuid(),
       'host': Platform.localHostname,
       'checks': checks,
+    })));
+    await (await req.close().timeout(const Duration(seconds: 15))).drain();
+  } catch (_) {
+    // the next round tries again
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<void> _sendSoftware() async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  try {
+    final items = arinaInstalledSoftware();
+    if (items.isEmpty) return;
+    final base = await bind.mainGetApiServer();
+    final req =
+        await client.postUrl(Uri.parse('$base/api/arinadesk/software'));
+    req.headers.contentType = ContentType.json;
+    req.add(utf8.encode(jsonEncode({
+      'id': await bind.mainGetMyId(),
+      'uuid': await bind.mainGetUuid(),
+      'host': Platform.localHostname,
+      'os': arinaWindowsVersion(),
+      'items': items,
     })));
     await (await req.close().timeout(const Duration(seconds: 15))).drain();
   } catch (_) {

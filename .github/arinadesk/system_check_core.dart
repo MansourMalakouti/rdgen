@@ -874,3 +874,87 @@ String arinaReportText(List<ArinaCheck> checks) {
       '[${mark[c.level]}] ${c.title}: ${c.value.replaceAll('\n', ' | ')}',
   ].join('\n');
 }
+
+// ------------------------------------------------------- installed software
+
+const int _hkcu = -2147483647;
+const _uninstall = r'Microsoft\Windows\CurrentVersion\Uninstall';
+
+List<String> _subKeys(int root, String path) =>
+    _withKey<List<String>>(root, path, (k, a) {
+      final next = _advapi.lookupFunction<
+          Int32 Function(IntPtr, Uint32, Pointer<Utf16>, Pointer<Uint32>,
+              Pointer<Uint32>, Pointer<Utf16>, Pointer<Uint32>, Pointer<Void>),
+          int Function(
+              int,
+              int,
+              Pointer<Utf16>,
+              Pointer<Uint32>,
+              Pointer<Uint32>,
+              Pointer<Utf16>,
+              Pointer<Uint32>,
+              Pointer<Void>)>('RegEnumKeyExW');
+      final name = a<Uint16>(256).cast<Utf16>();
+      final length = a<Uint32>();
+      final out = <String>[];
+      for (var i = 0; i < 4000; i++) {
+        length.value = 256;
+        if (next(k, i, name, length, nullptr, nullptr, nullptr, nullptr) != 0) {
+          break;
+        }
+        out.add(name.toDartString(length: length.value));
+      }
+      return out;
+    }) ??
+    const [];
+
+String _regString(int key, String name, Arena a) =>
+    _regValue(key, name, a)?.cast<Utf16>().toDartString().trim() ?? '';
+
+/// What "Apps & features" lists: updates and system components are left out.
+List<Map<String, String>> arinaInstalledSoftware() {
+  final found = <String, Map<String, String>>{};
+  for (final source in [
+    [_hklm, 'SOFTWARE\\$_uninstall'],
+    [_hklm, 'SOFTWARE\\WOW6432Node\\$_uninstall'],
+    [_hkcu, 'SOFTWARE\\$_uninstall'],
+  ]) {
+    final root = source[0] as int, path = source[1] as String;
+    for (final sub in _subKeys(root, path)) {
+      _withKey<bool>(root, '$path\\$sub', (k, a) {
+        final name = _regString(k, 'DisplayName', a);
+        final system =
+            _regValue(k, 'SystemComponent', a)?.cast<Uint32>().value ?? 0;
+        if (name.isEmpty ||
+            system == 1 ||
+            _regString(k, 'ParentKeyName', a).isNotEmpty) {
+          return false;
+        }
+        final version = _regString(k, 'DisplayVersion', a);
+        found['$name|$version'] = {
+          'name': name,
+          'version': version,
+          'publisher': _regString(k, 'Publisher', a),
+          'date': _regString(k, 'InstallDate', a),
+        };
+        return true;
+      });
+    }
+  }
+  return found.values.take(2000).toList();
+}
+
+/// For example "Windows 10 Pro 22H2 (build 19045.5011)".
+String arinaWindowsVersion() =>
+    _withKey<String>(_hklm, r'SOFTWARE\Microsoft\Windows NT\CurrentVersion',
+        (k, a) {
+      var product = _regString(k, 'ProductName', a);
+      final build = _regString(k, 'CurrentBuild', a);
+      // the registry still says Windows 10 on Windows 11
+      if ((int.tryParse(build) ?? 0) >= 22000) {
+        product = product.replaceFirst('Windows 10', 'Windows 11');
+      }
+      final ubr = _regValue(k, 'UBR', a)?.cast<Uint32>().value ?? 0;
+      return '$product ${_regString(k, 'DisplayVersion', a)} (build $build.$ubr)';
+    }) ??
+    '';
