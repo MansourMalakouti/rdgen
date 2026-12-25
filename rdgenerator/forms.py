@@ -78,6 +78,8 @@ class GenerateForm(forms.Form):
     key = forms.CharField(label="Key", required=False)
     urlLink = forms.CharField(label="Custom URL for links", required=False)
     downloadLink = forms.CharField(label="Custom URL for downloading new versions", required=False)
+    app_version = forms.CharField(required=False, max_length=30)
+    update_public_key = forms.CharField(required=False, max_length=100)
     compname = forms.CharField(label="Company name",required=False)
 
     #Visual
