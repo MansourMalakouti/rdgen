@@ -31,6 +31,7 @@ No company-specific values live here: this repository is public.
 import argparse
 import hashlib
 import pathlib
+import re
 import sys
 import time
 import urllib.request
@@ -42,6 +43,7 @@ MARKER = "buildArinaTools"
 # extra Dart files shipped next to this script, copied into the RustDesk tree
 EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
+    "arina_access.dart",
     "arina_attach.dart",
     "arina_config.dart",
     "arina_notice.dart",
@@ -89,6 +91,7 @@ IMPORT_INSERT_LINES = (
     "import 'package:flutter_hbb/arinadesk/side_pane.dart';",
     "import 'package:flutter_hbb/arinadesk/support_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/system_check_ui.dart';",
+    "import 'package:flutter_hbb/arinadesk/arina_access.dart';",
 )
 
 # 1) the children list of buildLeftPane(): add our widget after the password board
@@ -129,6 +132,7 @@ METHODS = r"""Widget buildArinaTools(BuildContext context) {
               icon: Icons.speed,
               label: 'بررسی سریع سیستم',
               onPressed: () => showArinaSystemCheck(context)),
+          ArinaAccessCard(onChanged: () => _updateWindowSize()),
         ],
       ),
     );
@@ -163,6 +167,97 @@ def patch_main(root):
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(src)
     print("ArinaDesk patch applied to %s" % MAIN_PAGE)
+
+
+CONNECTION = "src/server/connection.rs"
+
+# the service itself checks the grant, so it ends on time whatever the UI does
+GRANT_FN = """
+// ArinaDesk: password of a time limited grant, "<until ms>|<password>".
+fn arina_grant() -> Option<String> {
+    let value = Config::get_option("arina-grant");
+    let (until, password) = value.split_once('|')?;
+    let left = until.parse::<i64>().ok()? - get_time();
+    (left > 0 && left <= 8 * 3600 * 1000 + 60_000 && password.len() >= 8).then(|| password.to_owned())
+}
+"""
+
+GRANT_CHECK = """        if let Some(password) = arina_grant() {
+            if self.validate_password_plain(&password) {
+                self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::TemporaryPassword);
+                return true;
+            }
+        }
+        // "click only" stays so for every other password
+        if password::approve_mode() == ApproveMode::Click && !allow_permanent_password {
+            return false;
+        }
+"""
+
+
+def patch_connection(root):
+    path = root / CONNECTION
+    if not path.is_file():
+        fail("file not found: %s" % path)
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        src = f.read()
+    if "fn arina_grant" in src:
+        return
+    nl = "\r\n" if "\r\n" in src else "\n"
+    head = "fn validate_password(&mut self, allow_permanent_password: bool) -> bool {" + nl
+    edits = [
+        (head, head + GRANT_CHECK.replace("\n", nl)),
+        ("ApproveMode::Click && !allow_logon_screen_password)",
+         "ApproveMode::Click && !allow_logon_screen_password && arina_grant().is_none())"),
+        ("password::approve_mode() == ApproveMode::Both && !password::has_valid_password()",
+         "password::approve_mode() == ApproveMode::Both && !password::has_valid_password() && arina_grant().is_none()"),
+    ]
+    for anchor, new in edits:
+        if src.count(anchor) != 1:
+            fail("connection.rs anchor found %d times: %s" % (src.count(anchor), anchor))
+        src = src.replace(anchor, new, 1)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src + GRANT_FN.replace("\n", nl))
+    print("ArinaDesk patch applied to %s" % CONNECTION)
+
+
+LABEL_FN = """
+// ArinaDesk: Persian, right aligned labels on the customer build
+Widget arinaLabel(String key, String fa, TextStyle? style, double width) =>
+    bind.isIncomingOnly()
+        ? SizedBox(
+            width: width,
+            child: Text(fa, textAlign: TextAlign.right, style: style))
+        : Text(translate(key), style: style);
+"""
+
+
+def patch_labels(root):
+    path = root / HOME_PAGE
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        src = f.read()
+    if "Widget arinaLabel" in src:
+        return
+    edits = [
+        (r'translate\("Your Desktop"\),',
+         lambda m: "bind.isIncomingOnly() ? '' : translate(\"Your Desktop\"),"),
+        (r'translate\("desk_tip"\),',
+         lambda m: "bind.isIncomingOnly() ? '\u200fبرای دریافت پشتیبانی، آیدی و رمز زیر را به کارشناس آرینت بدهید.' : translate(\"desk_tip\"), textAlign: bind.isIncomingOnly() ? TextAlign.right : null,"),
+        (r'Text\(\s*translate\("ID"\),\s*style:\s*(TextStyle\(.*?withOpacity\(0\.5\)\))\s*,?\s*\)',
+         lambda m: 'arinaLabel("ID", "آیدی", %s, 130)' % m.group(1)),
+        (r'AutoSizeText\(\s*translate\("One-time Password"\),\s*style:\s*(TextStyle\(.*?\))\s*,\s*maxLines: 1,\s*\)',
+         lambda m: 'arinaLabel("One-time Password", "رمز یک\u200cبارمصرف", %s, double.infinity)' % m.group(1)),
+        # no Quit button on the customer build
+        (r'if \(bind\.isIncomingOnly\(\)\) \{(?=\s*final quitButtonText)',
+         lambda m: "if (false) {"),
+    ]
+    for pattern, new in edits:
+        src, n = re.subn(pattern, new, src, flags=re.S)
+        if n != 1:
+            fail("home page pattern matched %d times: %s" % (n, pattern))
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src + LABEL_FN)
+    print("ArinaDesk labels applied to %s" % HOME_PAGE)
 
 
 def fail(msg):
@@ -230,6 +325,8 @@ def main():
 
     install_fonts(root)
     patch_main(root)
+    patch_connection(root)
+    patch_labels(root)
 
     # copy the extra Dart files (always, they are ours and safe to overwrite)
     here = pathlib.Path(__file__).resolve().parent
