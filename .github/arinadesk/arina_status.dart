@@ -13,6 +13,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 
+import 'arina_notes.dart';
 import 'arina_rating.dart';
 import 'arina_ui_common.dart';
 import 'jalali.dart';
@@ -102,7 +103,11 @@ class _ArinaStatusBarState extends State<ArinaStatusBar>
   @override
   void initState() {
     super.initState();
-    if (bind.isIncomingOnly()) startArinaHealthReport();
+    if (bind.isIncomingOnly()) {
+      startArinaHealthReport();
+    } else {
+      startArinaNotePrompt();
+    }
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _update());
   }
 

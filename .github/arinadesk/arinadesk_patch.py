@@ -45,6 +45,7 @@ EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_access.dart",
     "arina_id_card.dart",
+    "arina_notes.dart",
     "arina_attach.dart",
     "arina_config.dart",
     "arina_notice.dart",
