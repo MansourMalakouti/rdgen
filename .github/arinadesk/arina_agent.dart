@@ -1,4 +1,5 @@
-// Technician builds: the Arinet badge on the home page and the ticket queue.
+// Technician builds: the Arinet badge on the home page, the ticket queue and
+// the customer list with a dossier of each device.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -23,36 +24,55 @@ class _Queue {
   const _Queue(this.tickets, {this.error, this.needsLogin = false});
 }
 
-Future<_Queue> _load() async {
+class _Reply {
+  final Map<String, dynamic> json;
+  final String? error;
+  final bool needsLogin;
+  const _Reply(this.json, {this.error, this.needsLogin = false});
+}
+
+Future<_Reply> _get([Map<String, String>? query]) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   try {
     final base = await bind.mainGetApiServer();
-    final req = await client.getUrl(Uri.parse('$base/api/arinadesk/queue'));
+    final uri = Uri.parse('$base/api/arinadesk/queue')
+        .replace(queryParameters: query);
+    final req = await client.getUrl(uri);
     getHttpHeaders().forEach(req.headers.set);
     final res = await req.close().timeout(const Duration(seconds: 30));
     final body = await res.transform(utf8.decoder).join();
     if (res.statusCode == 401) {
-      return const _Queue([],
-          error: 'برای دیدن صف، با حساب پنل وارد شوید', needsLogin: true);
+      return const _Reply({},
+          error: 'برای دیدن اطلاعات، با حساب پنل وارد شوید', needsLogin: true);
     }
     if (res.statusCode == 403) {
-      return const _Queue([], error: 'این حساب دسترسی مدیر ندارد');
+      return const _Reply({}, error: 'این حساب دسترسی مدیر ندارد');
     }
     if (res.statusCode != 200) {
-      return _Queue([], error: 'سرور پاسخ نداد (${res.statusCode})');
+      return _Reply(const {}, error: 'سرور پاسخ نداد (${res.statusCode})');
     }
-    final j = jsonDecode(body) as Map<String, dynamic>;
-    if (j['configured'] != true) {
-      return const _Queue([], error: 'اتصال Zammad روی سرور تنظیم نشده است');
-    }
-    return _Queue([
-      for (final t in j['data'] as List) Map<String, dynamic>.from(t as Map)
-    ]);
+    return _Reply(jsonDecode(body) as Map<String, dynamic>);
   } catch (_) {
-    return const _Queue([], error: 'ارتباط با سرور برقرار نشد');
+    return const _Reply({}, error: 'ارتباط با سرور برقرار نشد');
   } finally {
     client.close(force: true);
   }
+}
+
+List<Map<String, dynamic>> _maps(dynamic list) => [
+      for (final e in (list as List? ?? const []))
+        Map<String, dynamic>.from(e as Map)
+    ];
+
+Future<_Queue> _load() async {
+  final r = await _get();
+  if (r.error != null) {
+    return _Queue(const [], error: r.error, needsLogin: r.needsLogin);
+  }
+  if (r.json['configured'] != true) {
+    return const _Queue([], error: 'اتصال Zammad روی سرور تنظیم نشده است');
+  }
+  return _Queue(_maps(r.json['data']));
 }
 
 String _text(Map<String, dynamic> t, String key) => '${t[key] ?? ''}'.trim();
@@ -150,6 +170,19 @@ class _ArinaAgentCardState extends State<ArinaAgentCard> {
                     style: _font(12, color: _navy, bold: true)),
               ),
             ),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white,
+                side: const BorderSide(color: Colors.white54),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11))),
+            icon: const Icon(Icons.apartment, size: 15),
+            label:
+                Text('مشتری‌ها', style: _font(12, color: Colors.white)),
+            onPressed: () => arinaShowDialog<void>(
+                context, (_) => const _CustomersDialog()),
           ),
         ]),
       ),
@@ -306,5 +339,272 @@ class _QueueDialogState extends State<_QueueDialog> {
         ]),
       ]),
     );
+  }
+}
+
+/// Loading, error (with sign-in) or nothing when the data is there.
+Widget? _state(_Reply? r, VoidCallback retry) {
+  if (r == null) return const SingleChildScrollView(child: ArinaSkeleton());
+  if (r.error == null) return null;
+  return Center(
+    child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Text(r.error!, textAlign: TextAlign.center, style: _font(13)),
+      const SizedBox(height: 12),
+      ElevatedButton(
+          onPressed: () async {
+            if (r.needsLogin) await loginDialog();
+            retry();
+          },
+          child: Text(r.needsLogin ? 'ورود' : 'تلاش دوباره')),
+    ]),
+  );
+}
+
+Widget _window(BuildContext context, String title, Widget child) {
+  final height =
+      (MediaQuery.of(context).size.height - 190).clamp(200.0, 520.0);
+  return AlertDialog(
+    insetPadding: arinaDialogInset,
+    titlePadding: arinaTitlePadding,
+    contentPadding: arinaContentPadding,
+    title: Row(children: [
+      Expanded(
+          child: Text(title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _font(16, bold: true))),
+      IconButton(
+          tooltip: 'بستن',
+          icon: const Icon(Icons.close, size: 19),
+          onPressed: () => Navigator.of(context).pop()),
+    ]),
+    content: SizedBox(
+        width: arinaDialogWidth(context, max: 620),
+        height: height,
+        child: child),
+  );
+}
+
+class _CustomersDialog extends StatefulWidget {
+  const _CustomersDialog();
+
+  @override
+  State<_CustomersDialog> createState() => _CustomersDialogState();
+}
+
+class _CustomersDialogState extends State<_CustomersDialog> {
+  Timer? _timer;
+  _Reply? _reply;
+  String _search = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _refresh());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final r = await _get({'view': 'devices'});
+    if (mounted) setState(() => _reply = r);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _window(
+        context, 'مشتری‌ها', _state(_reply, _refresh) ?? _list(context));
+  }
+
+  Widget _list(BuildContext context) {
+    final needle = _search.trim().toLowerCase();
+    final rows = <Widget>[];
+    String? company;
+    for (final d in _maps(_reply!.json['data'])) {
+      if (!['company', 'host', 'user', 'device_id']
+          .any((k) => _text(d, k).toLowerCase().contains(needle))) {
+        continue;
+      }
+      if (_text(d, 'company') != company) {
+        company = _text(d, 'company');
+        rows.add(Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 6),
+          child: Text(company.isEmpty ? 'بدون شرکت' : company,
+              style: _font(13, color: _teal, bold: true)),
+        ));
+      }
+      rows.add(Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: _device(context, d)));
+    }
+    return Column(children: [
+      TextField(
+        style: _font(13),
+        decoration: const InputDecoration(
+            hintText: 'جستجوی شرکت، کامپیوتر، کاربر یا آیدی'),
+        onChanged: (v) => setState(() => _search = v),
+      ),
+      const SizedBox(height: 8),
+      Expanded(
+          child: rows.isEmpty
+              ? Center(child: Text('دستگاهی پیدا نشد', style: _font(13)))
+              : ListView(children: rows)),
+    ]);
+  }
+
+  Widget _device(BuildContext context, Map<String, dynamic> d) {
+    final c = ArinaColors.of(context);
+    final id = _text(d, 'device_id');
+    final host = _text(d, 'host').isEmpty ? id : _text(d, 'host');
+    final problems = (d['problems'] as num?)?.toInt() ?? 0;
+    final warnings = (d['warnings'] as num?)?.toInt() ?? 0;
+    final health = problems > 0
+        ? arinaFaDigits('$problems مشکل')
+        : warnings > 0
+            ? arinaFaDigits('$warnings هشدار')
+            : 'سالم';
+    return ArinaCard(
+      onTap: () => arinaShowDialog<void>(
+          context, (_) => _DossierDialog(id: id, title: host)),
+      child: Row(children: [
+        Icon(Icons.circle,
+            size: 10, color: d['online'] == true ? c.ok : c.line),
+        const SizedBox(width: 8),
+        Expanded(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(host, style: _font(13, bold: true)),
+            Text('${_text(d, 'user')} · $health',
+                style: _font(11,
+                    color: problems > 0
+                        ? c.bad
+                        : warnings > 0
+                            ? c.wait
+                            : c.muted)),
+          ]),
+        ),
+        IconButton(
+            tooltip: 'اتصال',
+            icon: const Icon(Icons.desktop_windows, size: 18),
+            onPressed: () => connect(context, id)),
+      ]),
+    );
+  }
+}
+
+class _DossierDialog extends StatefulWidget {
+  final String id;
+  final String title;
+  const _DossierDialog({required this.id, required this.title});
+
+  @override
+  State<_DossierDialog> createState() => _DossierDialogState();
+}
+
+class _DossierDialogState extends State<_DossierDialog> {
+  _Reply? _reply;
+  String _search = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final r = await _get({'device': widget.id});
+    if (mounted) setState(() => _reply = r);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _window(context, widget.title,
+        _state(_reply, _refresh) ?? _content(context));
+  }
+
+  Widget _content(BuildContext context) {
+    const results = {
+      'done': 'حل شد',
+      'follow_up': 'نیاز به پیگیری',
+      'onsite': 'مراجعه حضوری',
+    };
+    final c = ArinaColors.of(context);
+    final data = Map<String, dynamic>.from(_reply!.json['data'] as Map);
+    final checks = _maps(data['checks']);
+    final history = _maps(data['history']);
+    final needle = _search.trim().toLowerCase();
+    final apps = _maps(data['apps'])
+        .where((a) => _text(a, 'name').toLowerCase().contains(needle))
+        .toList();
+    Widget head(String text) => Padding(
+        padding: const EdgeInsets.only(top: 12, bottom: 6),
+        child: Text(text, style: _font(13, color: _teal, bold: true)));
+    Widget empty() => Text('اطلاعاتی ثبت نشده', style: _font(11, color: c.muted));
+    Color level(String l) => l == 'bad'
+        ? c.bad
+        : l == 'warn'
+            ? c.wait
+            : c.ok;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Wrap(spacing: 8, runSpacing: 6, children: [
+        ElevatedButton.icon(
+            icon: const Icon(Icons.desktop_windows, size: 15),
+            label: const Text('اتصال'),
+            onPressed: () => connect(context, widget.id)),
+        TextButton.icon(
+            icon: const Icon(Icons.folder_open, size: 15),
+            label: const Text('انتقال فایل'),
+            onPressed: () =>
+                connect(context, widget.id, isFileTransfer: true)),
+      ]),
+      Expanded(
+        child: ListView(children: [
+          head('وضعیت سیستم'),
+          if (checks.isEmpty) empty(),
+          for (final k in checks)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child:
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.circle, size: 9, color: level(_text(k, 'level'))),
+                const SizedBox(width: 6),
+                Expanded(
+                    child: Text('${_text(k, 'title')}: ${_text(k, 'value')}',
+                        style: _font(12))),
+              ]),
+            ),
+          head('سابقه‌ی پشتیبانی'),
+          if (history.isEmpty) empty(),
+          for (final h in history)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child:
+                  Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(
+                    '${arinaJalaliDateTime(DateTime.tryParse(_text(h, 'started_at')))} · '
+                    '${_text(h, 'technician')} · '
+                    '${results[_text(h, 'result')] ?? ''}',
+                    style: _font(11, color: c.muted)),
+                Text(_text(h, 'body'), style: _font(12)),
+              ]),
+            ),
+          head(arinaFaDigits('نرم‌افزارهای نصب‌شده (${apps.length})')),
+          TextField(
+            style: _font(12),
+            decoration: const InputDecoration(hintText: 'جستجوی نرم‌افزار'),
+            onChanged: (v) => setState(() => _search = v),
+          ),
+          const SizedBox(height: 6),
+          for (final a in apps)
+            Text('${_text(a, 'name')}  ${_text(a, 'version')}',
+                textDirection: TextDirection.ltr, style: _font(11)),
+        ]),
+      ),
+    ]);
   }
 }
