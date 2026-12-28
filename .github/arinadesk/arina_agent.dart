@@ -175,6 +175,8 @@ class _ArinaAgentCardState extends State<ArinaAgentCard> {
           OutlinedButton.icon(
             style: OutlinedButton.styleFrom(
                 foregroundColor: Colors.white,
+                // the RustDesk theme would otherwise fill it white
+                backgroundColor: Colors.transparent,
                 side: const BorderSide(color: Colors.white54),
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(11))),
