@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:get/get.dart' show Obx;
 import 'package:url_launcher/url_launcher.dart';
 
 import 'arina_notes.dart';
@@ -145,8 +146,14 @@ class _ArinaAgentCardState extends State<ArinaAgentCard> {
             const Icon(Icons.verified_user, size: 18, color: Colors.white),
             const SizedBox(width: 6),
             Expanded(
-              child: Text('کارشناس آرینت',
-                  style: _font(13, color: Colors.white, bold: true)),
+              // the signed-in technician, or the role until someone signs in
+              child: Obx(() {
+                final name = gFFI.userModel.displayNameOrUserName;
+                return Text(name.isEmpty ? 'کارشناس آرینت' : name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _font(13, color: Colors.white, bold: true));
+              }),
             ),
           ]),
           const SizedBox(height: 8),
