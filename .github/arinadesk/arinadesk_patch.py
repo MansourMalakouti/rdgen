@@ -45,6 +45,7 @@ EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_access.dart",
     "arina_agent.dart",
+    "arina_handover.dart",
     "arina_home.dart",
     "arina_id_card.dart",
     "arina_notes.dart",
@@ -97,6 +98,7 @@ IMPORT_INSERT_LINES = (
     "import 'package:flutter_hbb/arinadesk/system_check_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_access.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_agent.dart';",
+    "import 'package:flutter_hbb/arinadesk/arina_handover.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_home.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_id_card.dart';",
 )
@@ -105,7 +107,8 @@ IMPORT_INSERT_LINES = (
 LIST_ANCHOR = "if (!isOutgoingOnly) buildPasswordBoard(context),"
 # customer tools for incoming-only builds, the agent card for technicians
 LIST_INSERT = ("if (isIncomingOnly) buildArinaTools(context),\n"
-               "      if (!isIncomingOnly) const ArinaAgentCard(),")
+               "      if (!isIncomingOnly) const ArinaAgentCard(),\n"
+               "      if (!isIncomingOnly) const ArinaHandoverButton(),")
 
 # 1b) build(): the side panel goes left of the home pane (incoming-only only)
 PANE_ANCHOR = "buildLeftPane(context),"

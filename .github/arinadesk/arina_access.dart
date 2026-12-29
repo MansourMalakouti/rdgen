@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
 import 'arina_ui_common.dart';
+import 'support_store.dart';
 
 const _kGrant = 'arina-grant';
 
@@ -50,6 +51,89 @@ Future<bool> _tellPanel(String password, DateTime? until) async {
   }
 }
 
+// ---------------------------------------------------------------- handover
+// A technician who is connected may pass the session to a colleague. Only
+// while someone is connected, this device makes a two minute password for the
+// colleague and removes it again once a second technician is in.
+
+/// The technicians connected now, as the connection manager last wrote them.
+Set<String> _connected() {
+  try {
+    final j = jsonDecode(arinaDataFile(arinaAppName(), 'arina_session.json')
+        .readAsStringSync());
+    if (DateTime.now().millisecondsSinceEpoch - (j['ts'] as int) > 4000) {
+      return {};
+    }
+    return {for (final c in j['clients'] as List) '${c['peerId']}'};
+  } catch (_) {
+    return {};
+  }
+}
+
+/// Returns whether a colleague is waiting; with [password] also hands it over.
+Future<bool> _handover(String password) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  try {
+    final base = await bind.mainGetApiServer();
+    final req = await client.postUrl(Uri.parse('$base/api/arinadesk/access'));
+    req.headers.contentType = ContentType.json;
+    req.add(utf8.encode(jsonEncode({
+      'id': await bind.mainGetMyId(),
+      'uuid': await bind.mainGetUuid(),
+      'handover': true,
+      'password': password,
+    })));
+    final res = await req.close().timeout(const Duration(seconds: 15));
+    final body = await res.transform(utf8.decoder).join();
+    return res.statusCode == 200 && jsonDecode(body)['wanted'] == true;
+  } catch (_) {
+    return false;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+bool _watching = false;
+
+void _watchHandover() {
+  if (_watching) return;
+  _watching = true;
+  var busy = false;
+  String? issued; // the grant value this watcher set
+  var before = <String>{};
+  Timer.periodic(const Duration(seconds: 4), (_) async {
+    if (busy) return;
+    busy = true;
+    try {
+      final now = _connected();
+      if (issued != null) {
+        final joined = now.difference(before).isNotEmpty;
+        if (joined || _grantUntil() == null) {
+          if (bind.mainGetOptionSync(key: _kGrant) == issued) {
+            await bind.mainSetOption(key: _kGrant, value: '');
+          }
+          issued = null;
+        }
+      } else if (now.isNotEmpty && await _handover('')) {
+        before = now;
+        if (_grantUntil() != null) {
+          // the customer's own grant is running: use it and leave it alone
+          await _handover(
+              bind.mainGetOptionSync(key: _kGrant).split('|').last);
+        } else {
+          final password = _newPassword();
+          final until = DateTime.now().add(const Duration(minutes: 2));
+          issued = '${until.millisecondsSinceEpoch}|$password';
+          await bind.mainSetOption(key: _kGrant, value: issued!);
+          await _handover(password);
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  });
+}
+
 class ArinaAccessCard extends StatefulWidget {
   final VoidCallback onChanged;
   const ArinaAccessCard({Key? key, required this.onChanged}) : super(key: key);
@@ -67,6 +151,7 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
   @override
   void initState() {
     super.initState();
+    _watchHandover();
     _until = _grantUntil();
     _timer = Timer.periodic(const Duration(seconds: 20), (_) => _refresh());
   }
