@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:flutter_hbb/common/widgets/login.dart' show loginDialog;
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -635,48 +636,177 @@ class _DossierState extends State<_Dossier> {
   }
 
   Widget _health(BuildContext context) {
-    final c = ArinaColors.of(context);
     final checks = _list('checks');
     if (checks.isEmpty) {
       return Center(child: Text('هنوز گزارشی نرسیده', style: _f(13)));
     }
+    // the first matching group wins, so the network one comes first
+    const groups = [
+      ['شبکه و اینترنت', 'اینترنت|DNS|پینگ|سرور پشتیبانی|مودم|کارت شبکه|پروکسی|درایوهای شبکه'],
+      ['دیسک و فضا', '^درایو |فایل‌های موقت|Outlook'],
+      ['ویندوز و امنیت', 'آنتی|فایروال|ویندوز|ری‌استارت|مدت روشن|ساعت|شروع خودکار|سرویس'],
+      ['سخت‌افزار', 'مشخصات|سازنده|مادربورد|BIOS|حافظه|پردازنده|باتری|پرمصرف'],
+      ['سایر', ''],
+    ];
+    const icons = [Icons.lan, Icons.storage, Icons.shield, Icons.memory, Icons.more_horiz];
+    final members = List.generate(groups.length, (_) => <Map<String, dynamic>>[]);
+    for (final k in checks) {
+      members[groups.indexWhere((g) => RegExp(g[1]).hasMatch('${k['title']}'))]
+          .add(k);
+    }
+    // hardware first on screen
+    final cards = [
+      for (final i in [3, 1, 2, 0, 4])
+        if (members[i].isNotEmpty)
+          _group(context, groups[i][0], icons[i], members[i])
+    ];
     return LayoutBuilder(builder: (context, box) {
-      final columns = (box.maxWidth / 220).floor().clamp(1, 3);
-      final width = (box.maxWidth - 28 - (columns - 1) * 8) / columns;
+      Widget column(int first, int step) => Column(children: [
+            for (var i = first; i < cards.length; i += step) cards[i]
+          ]);
       return SingleChildScrollView(
         padding: const EdgeInsets.all(14),
-        child: Wrap(spacing: 8, runSpacing: 8, children: [
-          for (final k in checks)
-            Container(
-              width: width,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                  color: _level(c, '${k['level']}').withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                      color: _level(c, '${k['level']}').withOpacity(0.35))),
-              child: Row(children: [
-                CircleAvatar(
-                    radius: 17,
-                    backgroundColor:
-                        _level(c, '${k['level']}').withOpacity(0.18),
-                    child: Icon(_iconFor('${k['title']}'),
-                        size: 18, color: _level(c, '${k['level']}'))),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('${k['title']}',
-                            style: _f(11, color: c.muted)),
-                        Text('${k['value']}', style: _f(12, bold: true)),
-                      ]),
-                ),
+        child: box.maxWidth < 560
+            ? column(0, 1)
+            : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(child: column(0, 2)),
+                const SizedBox(width: 10),
+                Expanded(child: column(1, 2)),
               ]),
-            ),
-        ]),
       );
     });
+  }
+
+  Widget _group(BuildContext context, String title, IconData icon,
+      List<Map<String, dynamic>> rows) {
+    final c = ArinaColors.of(context);
+    final bad = rows.where((k) => k['level'] == 'bad').length;
+    final warn = rows.where((k) => k['level'] == 'warn').length;
+    final state = bad > 0
+        ? c.bad
+        : warn > 0
+            ? c.wait
+            : c.ok;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: c.line)),
+        clipBehavior: Clip.antiAlias,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Container(
+            color: MyTheme.accent.withOpacity(0.09),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(children: [
+              Icon(icon, size: 18, color: MyTheme.accent),
+              const SizedBox(width: 8),
+              Expanded(child: Text(title, style: _f(13, bold: true))),
+              Icon(bad + warn == 0 ? Icons.check_circle : Icons.error,
+                  size: 16, color: state),
+              if (bad + warn > 0)
+                Text(arinaFaDigits(' ${bad + warn}'),
+                    style: _f(12, color: state, bold: true)),
+            ]),
+          ),
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0) Divider(height: 1, color: c.line.withOpacity(0.5)),
+            _row(context, rows[i]),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context, Map<String, dynamic> k) {
+    final c = ArinaColors.of(context);
+    final title = '${k['title']}';
+    final value = '${k['value']}'.replaceAll('"', '');
+    final level = '${k['level']}';
+    final color = level == 'hw' ? c.muted : _level(c, level);
+    final numbers = [
+      for (final m in RegExp(r'\d+(\.\d+)?').allMatches(value))
+        double.parse(m.group(0)!)
+    ];
+    // a usage bar for drives, memory and processor
+    double? used;
+    if (title.startsWith('درایو ') && numbers.length >= 2 && numbers[1] > 0) {
+      used = 1 - numbers[0] / numbers[1];
+    } else if ((title == 'حافظه' || title == 'پردازنده') &&
+        value.contains('٪') &&
+        numbers.isNotEmpty) {
+      used = numbers[0] / 100;
+    }
+    final ms = RegExp(r'(\d+) ms').firstMatch(value)?.group(1);
+    final loss = RegExp(r'(\d+)٪ از دست').firstMatch(value)?.group(1);
+    final ip = RegExp(r'\b\d{1,3}(\.\d{1,3}){3}\b').firstMatch(value)?.group(0);
+    final persian = RegExp('[ء-ۍ]');
+    Widget pill(String text, Color tint) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+              color: tint.withOpacity(0.14),
+              borderRadius: BorderRadius.circular(10)),
+          child: Text(text, style: _f(11, color: tint, bold: true)),
+        );
+    final Widget body;
+    if (title.startsWith('پینگ') && ms != null) {
+      body = Wrap(spacing: 6, runSpacing: 4, children: [
+        pill(arinaFaDigits('$ms میلی‌ثانیه'), color),
+        pill(
+            loss == null || loss == '0'
+                ? 'بدون افت'
+                : arinaFaDigits('$loss٪ از دست رفته'),
+            color),
+        if (ip != null)
+          Text(ip, textDirection: TextDirection.ltr, style: _f(11, color: c.muted)),
+      ]);
+    } else {
+      body = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        // English and number lines keep their own order
+        for (final line in value.split('\n'))
+          Text(line,
+              textDirection:
+                  persian.hasMatch(line) ? TextDirection.rtl : TextDirection.ltr,
+              textAlign: TextAlign.right,
+              style: _f(12, bold: true)),
+      ]);
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(_iconFor(title), size: 17, color: color),
+        const SizedBox(width: 9),
+        Expanded(
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(title, style: _f(11, color: c.muted)),
+            const SizedBox(height: 2),
+            body,
+            if (used != null) ...[
+              const SizedBox(height: 5),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                    value: used.clamp(0.0, 1.0),
+                    minHeight: 7,
+                    color: used > 0.9
+                        ? c.bad
+                        : used > 0.75
+                            ? c.wait
+                            : c.ok,
+                    backgroundColor: c.line.withOpacity(0.4)),
+              ),
+            ],
+          ]),
+        ),
+        if (ip != null && !title.startsWith('پینگ'))
+          IconButton(
+              tooltip: 'کپی IP',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.copy, size: 15, color: c.muted),
+              onPressed: () => Clipboard.setData(ClipboardData(text: ip))),
+      ]),
+    );
   }
 
   Widget _apps(BuildContext context) {
