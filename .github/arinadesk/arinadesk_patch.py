@@ -248,6 +248,10 @@ def patch_home(root):
         (r'child: ConnectionPage\(\),',
          "child: bind.isIncomingOnly()\n          ? ConnectionPage()\n"
          "          : ArinaTechHome(connectPage: ConnectionPage()),"),
+        # technicians get the ID pane on the right, as Persian reads
+        (r'children: \[(?=\s*if \(isIncomingOnly\) const ArinaSidePane\(\),)',
+         "textDirection:\n          isIncomingOnly ? TextDirection.ltr : TextDirection.rtl,\n"
+         "      children: ["),
         # no Quit button on the customer build
         (r'if \(bind\.isIncomingOnly\(\)\) \{(?=\s*final quitButtonText)', "if (false) {"),
     ]
@@ -298,6 +302,21 @@ def patch_updater(root):
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(src)
     print("ArinaDesk patch applied to %s" % UPDATER)
+
+
+def add_inventory(here, dest):
+    """Customer health reports also carry hardware and network details."""
+    ui = dest / "system_check_ui.dart"
+    src = ui.read_text(encoding="utf-8")
+    anchor = "'checks': checks,"
+    if src.count(anchor) != 1:
+        fail("health report anchor found %d times" % src.count(anchor))
+    ui.write_text(src.replace(anchor, "'checks': [...checks, ...await arinaInventory()],"),
+                  encoding="utf-8")
+    core = dest / "system_check_core.dart"
+    core.write_text(core.read_text(encoding="utf-8")
+                    + (here / "arina_inventory.dart").read_text(encoding="utf-8"),
+                    encoding="utf-8")
 
 
 def fail(msg):
@@ -378,6 +397,7 @@ def main():
             fail("missing file next to the script: %s" % srcfile)
         (dest / name).write_bytes(srcfile.read_bytes())
         print("copied %s -> %s" % (name, dest))
+    add_inventory(here, dest)
 
     # newline="" keeps the original line endings (LF or CRLF) untouched
     with open(path, "r", encoding="utf-8", newline="") as f:
