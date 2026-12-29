@@ -45,6 +45,7 @@ EXTRA_DIR = "flutter/lib/arinadesk"
 EXTRA_FILES = (
     "arina_access.dart",
     "arina_agent.dart",
+    "arina_home.dart",
     "arina_id_card.dart",
     "arina_notes.dart",
     "arina_attach.dart",
@@ -96,6 +97,7 @@ IMPORT_INSERT_LINES = (
     "import 'package:flutter_hbb/arinadesk/system_check_ui.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_access.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_agent.dart';",
+    "import 'package:flutter_hbb/arinadesk/arina_home.dart';",
     "import 'package:flutter_hbb/arinadesk/arina_id_card.dart';",
 )
 
@@ -242,6 +244,10 @@ def patch_home(root):
          "if (!isOutgoingOnly && !bind.isIncomingOnly()) buildIDBoard(context),"),
         (r'if \(!isOutgoingOnly\) buildPasswordBoard\(context\),',
          "if (!isOutgoingOnly && !bind.isIncomingOnly()) buildPasswordBoard(context),"),
+        # technicians see the customers first, the RustDesk page is a tab
+        (r'child: ConnectionPage\(\),',
+         "child: bind.isIncomingOnly()\n          ? ConnectionPage()\n"
+         "          : ArinaTechHome(connectPage: ConnectionPage()),"),
         # no Quit button on the customer build
         (r'if \(bind\.isIncomingOnly\(\)\) \{(?=\s*final quitButtonText)', "if (false) {"),
     ]
