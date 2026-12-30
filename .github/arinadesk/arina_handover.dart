@@ -50,6 +50,100 @@ List<Map<String, dynamic>> _maps(dynamic list) => [
         Map<String, dynamic>.from(e as Map)
     ];
 
+Widget _head(String text) => Padding(
+    padding: const EdgeInsets.only(top: 6, bottom: 6),
+    child: Text(text, style: _f(12, color: MyTheme.accent, bold: true)));
+
+/// A selectable card with an icon, used for devices and colleagues.
+Widget _choice(BuildContext context, IconData icon, String title,
+    String subtitle, bool on, VoidCallback tap) {
+  final c = ArinaColors.of(context);
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 6),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: tap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: on ? MyTheme.accent.withOpacity(0.1) : null,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+              color: on ? MyTheme.accent : c.line, width: on ? 1.5 : 1),
+        ),
+        child: Row(children: [
+          CircleAvatar(
+              radius: 16,
+              backgroundColor: MyTheme.accent.withOpacity(on ? 1 : 0.12),
+              child: Icon(icon,
+                  size: 17, color: on ? Colors.white : MyTheme.accent)),
+          const SizedBox(width: 10),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: _f(13, bold: true)),
+              if (subtitle.isNotEmpty)
+                Text(subtitle, style: _f(11, color: c.muted)),
+            ]),
+          ),
+          if (on) Icon(Icons.check_circle, size: 18, color: MyTheme.accent),
+        ]),
+      ),
+    ),
+  );
+}
+
+/// Right-to-left dialog with a coloured header; pops true for [ok].
+Widget _shell(BuildContext context, String title, String subtitle,
+    List<Widget> children, String ok, String cancel) {
+  return Directionality(
+    textDirection: TextDirection.rtl,
+    child: AlertDialog(
+      titlePadding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      title: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+            gradient: LinearGradient(colors: [
+          MyTheme.accent,
+          Color.lerp(MyTheme.accent, Colors.black, 0.35)!
+        ])),
+        child: Row(children: [
+          const CircleAvatar(
+              backgroundColor: Colors.white24,
+              child: Icon(Icons.swap_horiz, color: Colors.white)),
+          const SizedBox(width: 12),
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: _f(16, color: Colors.white, bold: true)),
+              Text(subtitle, style: _f(11, color: Colors.white70)),
+            ]),
+          ),
+        ]),
+      ),
+      content: SizedBox(
+        width: arinaDialogWidth(context, max: 380),
+        child: SingleChildScrollView(
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children),
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(cancel, style: _f(13))),
+        ElevatedButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(ok, style: _f(13, color: Colors.white))),
+      ],
+    ),
+  );
+}
+
 /// Left pane button; it also watches for sessions passed to this technician.
 class ArinaHandoverButton extends StatefulWidget {
   const ArinaHandoverButton({Key? key}) : super(key: key);
@@ -85,24 +179,24 @@ class _ArinaHandoverButtonState extends State<ArinaHandoverButton> {
       if (!mounted) return;
       final yes = await arinaShowDialog<bool>(
           context,
-          (context) => AlertDialog(
-                title: Row(children: [
-                  Icon(Icons.swap_horiz, color: MyTheme.accent),
-                  const SizedBox(width: 8),
-                  Text('تحویل نشست', style: _f(16, bold: true)),
-                ]),
-                content: Text(
-                    '${h['from']} پشتیبانی «${h['host']}» (${h['company']}) را به شما می‌سپارد.'
-                    '${'${h['note']}'.isEmpty ? '' : '\n\n${h['note']}'}',
-                    style: _f(13)),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.of(context).pop(false),
-                      child: Text('رد', style: _f(13))),
-                  ElevatedButton(
-                      onPressed: () => Navigator.of(context).pop(true),
-                      child: Text('قبول و اتصال', style: _f(13))),
+          (context) => _shell(
+                context,
+                'تحویل نشست',
+                '${h['from']} این پشتیبانی را به شما می‌سپارد',
+                [
+                  _choice(context, Icons.computer, '${h['host']}',
+                      '${h['company']}', true, () {}),
+                  if ('${h['note']}'.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                          color: ArinaColors.of(context).wait.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(12)),
+                      child: Text('${h['note']}', style: _f(12)),
+                    ),
                 ],
+                'قبول و اتصال',
+                'رد',
               ));
       if (yes == null) continue;
       final sent =
@@ -149,50 +243,44 @@ class _ArinaHandoverButtonState extends State<ArinaHandoverButton> {
     final yes = await arinaShowDialog<bool>(
         context,
         (context) => StatefulBuilder(
-            builder: (context, update) => AlertDialog(
-                  title: Text('تحویل به همکار', style: _f(16, bold: true)),
-                  content: SizedBox(
-                    width: arinaDialogWidth(context, max: 360),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      DropdownButton<String>(
-                          isExpanded: true,
-                          value: device,
-                          items: [
-                            for (final d in busy)
-                              DropdownMenuItem(
-                                  value: '${d['device_id']}',
-                                  child: Text(
-                                      '${d['host']} · ${d['technician']}',
-                                      style: _f(12)))
-                          ],
-                          onChanged: (v) => update(() => device = v!)),
-                      DropdownButton<int>(
-                          isExpanded: true,
-                          value: to,
-                          items: [
-                            for (final u in colleagues)
-                              DropdownMenuItem(
-                                  value: (u['id'] as num).toInt(),
-                                  child: Text('${u['name']}', style: _f(12)))
-                          ],
-                          onChanged: (v) => update(() => to = v!)),
-                      TextField(
-                          controller: note,
-                          maxLines: 3,
-                          maxLength: 500,
-                          style: _f(12),
-                          decoration: const InputDecoration(
-                              hintText: 'چه شد و چه مانده؟')),
-                    ]),
-                  ),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.of(context).pop(false),
-                        child: Text('انصراف', style: _f(13))),
-                    ElevatedButton(
-                        onPressed: () => Navigator.of(context).pop(true),
-                        child: Text('ارسال', style: _f(13))),
+            builder: (context, update) => _shell(
+                  context,
+                  'تحویل به همکار',
+                  'دستگاه و همکار را انتخاب کنید',
+                  [
+                    _head('دستگاه در حال پشتیبانی'),
+                    for (final d in busy)
+                      _choice(
+                          context,
+                          Icons.computer,
+                          '${d['host']}',
+                          '${d['company']} · ${d['technician']}',
+                          device == '${d['device_id']}',
+                          () => update(() => device = '${d['device_id']}')),
+                    _head('همکار'),
+                    for (final u in colleagues)
+                      _choice(
+                          context,
+                          Icons.person,
+                          '${u['name']}',
+                          '',
+                          to == (u['id'] as num).toInt(),
+                          () => update(() => to = (u['id'] as num).toInt())),
+                    const SizedBox(height: 10),
+                    TextField(
+                        controller: note,
+                        minLines: 2,
+                        maxLines: 4,
+                        maxLength: 500,
+                        style: _f(12),
+                        decoration: InputDecoration(
+                            hintText: 'چه شد و چه مانده؟',
+                            hintStyle: _f(12),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12)))),
                   ],
+                  'ارسال',
+                  'انصراف',
                 )));
     if (yes != true) return;
     final sent = await _send(
