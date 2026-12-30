@@ -75,7 +75,7 @@ class _ArinaHandoverButtonState extends State<ArinaHandoverButton> {
   }
 
   Future<void> _poll() async {
-    if (gFFI.userModel.userName.isEmpty) return;
+    if (gFFI.userModel.userName.value.isEmpty) return;
     final team = await _team();
     if (team == null || !mounted) return;
     for (final h in _maps(team['incoming'])) {
