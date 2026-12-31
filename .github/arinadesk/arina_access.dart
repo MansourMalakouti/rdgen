@@ -70,8 +70,10 @@ Set<String> _connected() {
   }
 }
 
-/// Returns whether a colleague is waiting; with [password] also hands it over.
-Future<bool> _handover(String password) async {
+/// Asks what the technicians want from this device: a colleague waiting
+/// ("wanted") or a Safe Mode restart ("safemode"). With [password] also hands
+/// that password to the colleague.
+Future<Map> _handover(String password) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
   try {
     final base = await bind.mainGetApiServer();
@@ -85,9 +87,9 @@ Future<bool> _handover(String password) async {
     })));
     final res = await req.close().timeout(const Duration(seconds: 15));
     final body = await res.transform(utf8.decoder).join();
-    return res.statusCode == 200 && jsonDecode(body)['wanted'] == true;
+    return res.statusCode == 200 ? jsonDecode(body) as Map : {};
   } catch (_) {
-    return false;
+    return {};
   } finally {
     client.close(force: true);
   }
@@ -114,7 +116,13 @@ void _watchHandover() {
           }
           issued = null;
         }
-      } else if (now.isNotEmpty && await _handover('')) {
+        return;
+      }
+      if (now.isEmpty) return;
+      final reply = await _handover('');
+      if (reply['safemode'] == true) {
+        await _safeModeNow();
+      } else if (reply['wanted'] == true) {
         before = now;
         if (_grantUntil() != null) {
           // the customer's own grant is running: use it and leave it alone
@@ -178,6 +186,17 @@ Future<bool> _restartInSafeMode() async {
   } catch (_) {
     return false;
   }
+}
+
+/// Asked for by the connected technician. Without a grant nobody could get in
+/// afterwards, as nobody is there to click accept, so it comes first.
+Future<void> _safeModeNow() async {
+  final password = _newPassword();
+  final until = DateTime.now().add(const Duration(hours: 2));
+  if (!await _tellPanel(password, until)) return;
+  await bind.mainSetOption(
+      key: _kGrant, value: '${until.millisecondsSinceEpoch}|$password');
+  await _restartInSafeMode();
 }
 
 class ArinaAccessCard extends StatefulWidget {
@@ -264,33 +283,6 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
     if (minutes != null && mounted) await _grant(minutes);
   }
 
-  Future<void> _safeMode() async {
-    const font = TextStyle(fontFamily: kArinaFont, fontSize: 13);
-    final yes = await arinaShowDialog<bool>(
-        context,
-        (context) => AlertDialog(
-              title: const Text('ری‌استارت در حالت امن', style: font),
-              content: const Text(
-                  'فقط با راهنمایی کارشناس. سیستم ری‌استارت می‌شود، در حالت امن بالا می‌آید و کارشناس تا ۲ ساعت بدون تأیید می‌تواند وصل شود. ری‌استارت بعدی عادی است. فایل‌های باز را ذخیره کنید.',
-                  style: font),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.of(context).pop(false),
-                    child: const Text('انصراف', style: font)),
-                TextButton(
-                    onPressed: () => Navigator.of(context).pop(true),
-                    child: const Text('ری‌استارت', style: font)),
-              ],
-            ));
-    if (yes != true || !mounted) return;
-    // without a grant nobody could get in: nobody is there to click accept
-    await _grant(120);
-    if (!mounted || _error != null) return;
-    if (!await _restartInSafeMode() && mounted) {
-      setState(() => _error = 'اجرا نشد (دسترسی مدیر تأیید نشد)');
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = ArinaColors.of(context);
@@ -329,12 +321,6 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
                   ]),
                 ),
               ),
-            TextButton.icon(
-              icon: Icon(Icons.health_and_safety, size: 14, color: c.muted),
-              label: Text('ری‌استارت در حالت امن',
-                  textDirection: TextDirection.rtl, style: _text(c.muted, 11)),
-              onPressed: _busy ? null : _safeMode,
-            ),
             if (_error != null)
               Text(_error!,
                   textAlign: TextAlign.center,

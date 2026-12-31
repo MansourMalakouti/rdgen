@@ -54,6 +54,7 @@ EXTRA_FILES = (
     "arina_notice.dart",
     "arina_status.dart",
     "arina_rating.dart",
+    "arina_safemode.dart",
     "arina_ui_common.dart",
     "jalali.dart",
     "panel_controller.dart",
@@ -322,6 +323,42 @@ def add_inventory(here, dest):
                     encoding="utf-8")
 
 
+TOOLBAR = "flutter/lib/common/widgets/toolbar.dart"
+
+
+def patch_toolbar(root):
+    """Technicians get a Safe Mode restart next to Ctrl+Alt+Del."""
+    path = root / TOOLBAR
+    if not path.is_file():
+        fail("file not found: %s" % path)
+    with open(path, "r", encoding="utf-8", newline="") as f:
+        src = f.read()
+    if "arinaAskSafeMode" in src:
+        return
+    nl = "\r\n" if "\r\n" in src else "\n"
+    imported = "import 'package:flutter_hbb/consts.dart';"
+    anchor = "  // insertLock"
+    for a in (imported, anchor):
+        if src.count(a) != 1:
+            fail("toolbar.dart anchor found %d times: %s" % (src.count(a), a))
+    entry = nl.join([
+        "  if (isDefaultConn &&",
+        "      !bind.isIncomingOnly() &&",
+        "      ffiModel.keyboard &&",
+        "      pi.platform == kPeerPlatformWindows) {",
+        "    v.add(TTextMenu(",
+        "        child: const Text('ری‌استارت در حالت امن',",
+        "            style: TextStyle(fontFamily: 'Vazirmatn')),",
+        "        onPressed: () => arinaAskSafeMode(id, ffi.dialogManager)));",
+        "  }",
+    ])
+    src = src.replace(imported, imported + nl + "import 'package:flutter_hbb/arinadesk/arina_safemode.dart';", 1)
+    src = src.replace(anchor, entry + nl + anchor, 1)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src)
+    print("ArinaDesk patch applied to %s" % TOOLBAR)
+
+
 def fail(msg):
     print("ARINADESK PATCH ERROR: " + msg, file=sys.stderr)
     sys.exit(1)
@@ -389,6 +426,7 @@ def main():
     patch_main(root)
     patch_connection(root)
     patch_updater(root)
+    patch_toolbar(root)
 
     # copy the extra Dart files (always, they are ours and safe to overwrite)
     here = pathlib.Path(__file__).resolve().parent
