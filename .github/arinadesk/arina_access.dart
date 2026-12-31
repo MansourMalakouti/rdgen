@@ -134,6 +134,52 @@ void _watchHandover() {
   });
 }
 
+// ---------------------------------------------------------------- safe mode
+// Restarts once into Safe Mode with Networking with this program's service
+// running. A helper service clears the flag during that boot, so the restart
+// after it is a normal one. Windows asks for administrator rights first.
+
+const _safeModeScript = r'''
+$svc = '__SERVICE__'
+function ok { if ($LASTEXITCODE -ne 0) { throw 'failed' } }
+try {
+  Get-Service $svc -ErrorAction Stop | Out-Null
+  foreach ($k in $svc, 'ArinaSafeRevert') {
+    reg.exe add "HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\$k" /ve /d Service /f; ok
+  }
+  sc.exe delete ArinaSafeRevert
+  $bin = "$env:SystemRoot\System32\cmd.exe /c bcdedit /deletevalue {current} safeboot & sc delete ArinaSafeRevert"
+  sc.exe create ArinaSafeRevert start= auto binPath= $bin; ok
+  bcdedit.exe /set '{current}' safeboot network; ok
+  shutdown.exe /r /t 15
+} catch {
+  bcdedit.exe /deletevalue '{current}' safeboot
+  sc.exe delete ArinaSafeRevert
+  Read-Host 'Failed, nothing will be restarted'
+}
+''';
+
+/// False when the elevation was refused or PowerShell could not start.
+Future<bool> _restartInSafeMode() async {
+  final script = _safeModeScript.replaceAll(
+      '__SERVICE__', arinaAppName().replaceAll("'", "''"));
+  // -EncodedCommand takes UTF-16LE, and nothing has to be written to disk
+  final encoded = base64Encode([
+    for (final unit in script.codeUnits) ...[unit & 0xff, unit >> 8]
+  ]);
+  try {
+    final result = await Process.run('powershell', [
+      '-NoProfile',
+      '-Command',
+      "\$ErrorActionPreference='Stop'; Start-Process powershell -Verb RunAs "
+          "-ArgumentList '-NoProfile','-EncodedCommand','$encoded'"
+    ]);
+    return result.exitCode == 0;
+  } catch (_) {
+    return false;
+  }
+}
+
 class ArinaAccessCard extends StatefulWidget {
   final VoidCallback onChanged;
   const ArinaAccessCard({Key? key, required this.onChanged}) : super(key: key);
@@ -218,6 +264,33 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
     if (minutes != null && mounted) await _grant(minutes);
   }
 
+  Future<void> _safeMode() async {
+    const font = TextStyle(fontFamily: kArinaFont, fontSize: 13);
+    final yes = await arinaShowDialog<bool>(
+        context,
+        (context) => AlertDialog(
+              title: const Text('ری‌استارت در حالت امن', style: font),
+              content: const Text(
+                  'فقط با راهنمایی کارشناس. سیستم ری‌استارت می‌شود، در حالت امن بالا می‌آید و کارشناس تا ۲ ساعت بدون تأیید می‌تواند وصل شود. ری‌استارت بعدی عادی است. فایل‌های باز را ذخیره کنید.',
+                  style: font),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: const Text('انصراف', style: font)),
+                TextButton(
+                    onPressed: () => Navigator.of(context).pop(true),
+                    child: const Text('ری‌استارت', style: font)),
+              ],
+            ));
+    if (yes != true || !mounted) return;
+    // without a grant nobody could get in: nobody is there to click accept
+    await _grant(120);
+    if (!mounted || _error != null) return;
+    if (!await _restartInSafeMode() && mounted) {
+      setState(() => _error = 'اجرا نشد (دسترسی مدیر تأیید نشد)');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = ArinaColors.of(context);
@@ -256,6 +329,12 @@ class _ArinaAccessCardState extends State<ArinaAccessCard> {
                   ]),
                 ),
               ),
+            TextButton.icon(
+              icon: Icon(Icons.health_and_safety, size: 14, color: c.muted),
+              label: Text('ری‌استارت در حالت امن',
+                  textDirection: TextDirection.rtl, style: _text(c.muted, 11)),
+              onPressed: _busy ? null : _safeMode,
+            ),
             if (_error != null)
               Text(_error!,
                   textAlign: TextAlign.center,
