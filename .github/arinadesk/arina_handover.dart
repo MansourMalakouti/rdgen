@@ -155,6 +155,7 @@ class ArinaHandoverButton extends StatefulWidget {
 class _ArinaHandoverButtonState extends State<ArinaHandoverButton> {
   Timer? _timer;
   final _seen = <int>{};
+  final _asked = <int, String>{}; // handovers sent and not answered: id, host
 
   @override
   void initState() {
@@ -168,10 +169,35 @@ class _ArinaHandoverButtonState extends State<ArinaHandoverButton> {
     super.dispose();
   }
 
+  /// Tells the sender how the colleague answered, or that nobody did.
+  void _report(List<Map<String, dynamic>> outgoing) {
+    final waiting = <int>{};
+    for (final h in outgoing) {
+      final id = (h['id'] as num).toInt();
+      if (h['status'] == 'pending') {
+        waiting.add(id);
+        _asked[id] = '${h['host']}';
+      } else if (_asked.remove(id) != null) {
+        _tell(h['status'] == 'accepted'
+            ? 'همکار تحویل «${h['host']}» را قبول کرد و در حال اتصال است'
+            : 'همکار تحویل «${h['host']}» را رد کرد');
+      }
+    }
+    for (final id in _asked.keys.toList()) {
+      if (!waiting.contains(id)) {
+        _tell('تحویل «${_asked.remove(id)}» بی‌جواب ماند');
+      }
+    }
+  }
+
+  void _tell(String text) =>
+      showToast(text, timeout: const Duration(seconds: 8));
+
   Future<void> _poll() async {
     if (gFFI.userModel.userName.value.isEmpty) return;
     final team = await _team();
     if (team == null || !mounted) return;
+    _report(_maps(team['outgoing']));
     for (final h in _maps(team['incoming'])) {
       final id = (h['id'] as num).toInt();
       if (h['status'] != 'pending' || !_seen.add(id)) continue;
