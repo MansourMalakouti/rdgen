@@ -22,4 +22,4 @@ const String kArinaFieldDeviceId = 'arinadesk';
 const Map<String, Object> kArinaZammadExtraFields = {};
 
 /// How often (minutes) the app checks the tickets created from this computer.
-const int kArinaPollMinutes = 5;
+const int kArinaPollMinutes = 1;

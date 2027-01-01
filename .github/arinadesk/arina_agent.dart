@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'arina_notes.dart';
 import 'arina_ui_common.dart';
 import 'jalali.dart';
+import 'ticket_watch.dart';
 
 class _Queue {
   final List<Map<String, dynamic>> tickets;
@@ -68,7 +69,10 @@ Future<_Queue> _load() async {
   if (r.json['configured'] != true) {
     return const _Queue([], error: 'اتصال Zammad روی سرور تنظیم نشده است');
   }
-  return _Queue(_maps(r.json['data']));
+  final tickets = _maps(r.json['data']);
+  // every read of the queue raises the notifications for what is new in it
+  arinaNotifyQueue(tickets);
+  return _Queue(tickets);
 }
 
 String _text(Map<String, dynamic> t, String key) => '${t[key] ?? ''}'.trim();
@@ -105,7 +109,7 @@ class _ArinaAgentCardState extends State<ArinaAgentCard> {
     super.initState();
     startArinaNotePrompt();
     _refresh();
-    _timer = Timer.periodic(const Duration(minutes: 1), (_) => _refresh());
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _refresh());
   }
 
   @override
